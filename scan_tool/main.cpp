@@ -82,6 +82,9 @@ int run(const std::u16string& typed, std::filesystem::path out, bool open) {
     std::printf("Готово за %.1f с. Размер: %s (%llu байт), файлов: %llu.\n", seconds,
                 human(p.bytes).c_str(), n(p.bytes), n(p.files));
     if (used) std::printf("Занято на диске по данным Windows: %s.\n", human(used).c_str());
+    if (used > p.bytes)
+        std::printf("Не видно в городе: %s. Это закрытые папки и служебные данные Windows.\n",
+                    human(used - p.bytes).c_str());
     std::printf("Пропущено: папок без доступа %llu, не прочиталось %llu, ссылок %llu.\n", n(p.denied),
                 n(p.failed), n(p.links));
     std::printf("Только в облаке, не скачивались: файлов %llu, папок %llu.\n\n", n(p.cloud_files),

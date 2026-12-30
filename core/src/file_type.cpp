@@ -27,7 +27,7 @@ constexpr Ext kTypes[] = {
     {u"js", Code},     {u"json", Code},    {u"jsx", Code},     {u"kt", Code},
     {u"lua", Code},    {u"m2ts", Video},   {u"m4v", Video},    {u"mkv", Video},
     {u"mov", Video},   {u"mp4", Video},    {u"mpeg", Video},   {u"mpg", Video},
-    {u"msi", Archive}, {u"nef", Image},    {u"pak", Game},     {u"php", Code},
+    {u"msi", Archive}, {u"nef", Image},    {u"php", Code},
     {u"pk3", Game},    {u"png", Image},    {u"ps1", Code},     {u"psd", Image},
     {u"py", Code},     {u"rar", Archive},  {u"raw", Image},    {u"rb", Code},
     {u"rpf", Game},    {u"rs", Code},      {u"scss", Code},    {u"sh", Code},

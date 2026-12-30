@@ -130,13 +130,9 @@ private:
             e.cloud = is_cloud_file(attributes);
             e.size = std::uint64_t(std::max<LONGLONG>(info.EndOfFile.QuadPart, 0));
             // Сжатый, разреженный или облачный файл занимает меньше, чем его длина.
-            // Сжатие программ (compact /exe) Windows в атрибутах не показывает,
-            // поэтому сравниваем всегда. Ноль без признака означает, что файловая
-            // система не знает ответа: тогда верим длине.
-            const auto on_disk = std::uint64_t(std::max<LONGLONG>(info.AllocationSize.QuadPart, 0));
-            if (on_disk > 0 || e.cloud ||
-                (attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)))
-                e.size = std::min(e.size, on_disk);
+            if (e.cloud || (attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED)))
+                e.size = std::min(e.size,
+                                  std::uint64_t(std::max<LONGLONG>(info.AllocationSize.QuadPart, 0)));
             e.mtime = unix_seconds(info.LastWriteTime);
         }
         return sink(e);

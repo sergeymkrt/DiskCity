@@ -69,5 +69,4 @@ $files = [int64]$rows[1].Groups[1].Value
 $bytes = [int64]$rows[2].Groups[1].Value
 Write-Host "Сканер: $($ours[1]) файлов, $($ours[0]) байт. robocopy: $files файлов, $bytes байт."
 if ([math]::Abs($ours[1] - $files) -gt $files * 0.001) { throw "Число файлов расходится с robocopy" }
-# robocopy складывает длины, а мы место на диске: у сжатых файлов оно меньше.
-if ($ours[0] -gt $bytes * 1.001 -or $ours[0] -lt $bytes * 0.5) { throw "Размер расходится с robocopy" }
+if ([math]::Abs($ours[0] - $bytes) -gt $bytes * 0.01) { throw "Размер расходится с robocopy" }
