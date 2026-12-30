@@ -6,7 +6,9 @@
 
 ## Как запустить
 
-Открой последнюю успешную сборку на вкладке [Actions](https://github.com/sergeymkrt/DiskCity/actions), скачай `DiskCity-windows-x64`, распакуй и запусти `DiskCity.exe`. Устанавливать ничего не нужно.
+Скачай `DiskCity-windows-x64.zip` из [последнего релиза](https://github.com/sergeymkrt/DiskCity/releases/latest), распакуй и запусти `DiskCity.exe`. Устанавливать ничего не нужно.
+
+Релиз выходит сам после каждого мерджа в `master`, если сборка и пробный запуск прошли. Сборки веток лежат на вкладке [Actions](https://github.com/sergeymkrt/DiskCity/actions).
 
 - Левая кнопка мыши: сдвиг. Правая или средняя: вращение. Колесо: зум к курсору.
 - `DiskCityScan.exe`: сканирует диск или папку и открывает план города в браузере. Только читает списки файлов.

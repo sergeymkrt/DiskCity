@@ -59,6 +59,8 @@ function Invoke-Scan([string]$path, [string]$name) {
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $Shots = (Resolve-Path $Shots).Path
 $null = Invoke-Scan "C:\" "plan-c"
+# Второй раз список файлов уже в памяти Windows: видно скорость сканера, а не диска.
+$null = Invoke-Scan "C:\" "plan-c"
 
 $target = $env:ProgramFiles
 $ours = Invoke-Scan $target "plan-program-files"
