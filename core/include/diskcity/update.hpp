@@ -24,6 +24,7 @@ std::optional<UpdateInfo> parse_update(std::string_view text);
 
 struct Settings {
     bool auto_update = true;
+    bool explorer_menu = true; // «Сканировать в DiskCity» в меню Проводника
     std::string tried; // версия, которую уже пробовали поставить: не повторяем без спроса
 };
 Settings parse_settings(std::string_view text);

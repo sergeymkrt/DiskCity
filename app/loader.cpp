@@ -3,17 +3,45 @@
 #include "demo.hpp"
 #include "platform.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 
 namespace diskcity {
 
+namespace {
+
+constexpr std::size_t kListed = 60;
+
+Growth growth_of(const Disk& disk, NodeId folder, const Snapshot* base) {
+    constexpr std::uint64_t kMB = 1 << 20;
+    if (!base) return {};
+    return compare(disk.tree, folder, *base, std::clamp(disk.tree[folder].size / 1000, kMB, 10 * kMB), kListed);
+}
+
+std::shared_ptr<const Snapshot> load_snapshot(const Disk& disk, std::int64_t time) {
+    if (time == 0) return nullptr;
+    if (disk.demo) return std::make_shared<Snapshot>(make_demo_snapshot(disk.tree, time));
+    auto s = History(platform::scans_folder()).load(disk.tree.name(disk.tree.root()), time);
+    return s ? std::make_shared<Snapshot>(std::move(*s)) : nullptr;
+}
+
+} // namespace
+
+Comparison compare_with(const Disk& disk, NodeId folder, std::int64_t time) {
+    const std::shared_lock lock(disk.guard);
+    Comparison c{load_snapshot(disk, time), folder, {}};
+    c.growth = growth_of(disk, folder, c.base.get());
+    return c;
+}
+
 Town build_town(const Disk& disk, NodeId root) {
-    constexpr std::size_t kLargest = 20, kListed = 60;
+    constexpr std::size_t kLargest = 20;
     const std::shared_lock lock(disk.guard);
     return {root, make_city_model(build_city(disk.tree, root), std::time(nullptr)),
             disk.tree.largest_files(kLargest, root),
-            make_overview(disk.tree, root, disk.system, std::time(nullptr), kListed)};
+            make_overview(disk.tree, root, disk.system, std::time(nullptr), kListed),
+            growth_of(disk, root, disk.base.get())};
 }
 
 Duplicates search_duplicates(const Disk& disk, NodeId folder, DuplicateProgress& progress) {
@@ -65,9 +93,17 @@ struct Loader::Shared {
         ready->disk->scan = p;
         ready->disk->demo = demo;
         if (!demo) ready->disk->system = find_folders(ready->disk->tree, platform::system_folders());
-        ready->town = build_town(*ready->disk, ready->tree().root());
+        // Прошлые снимки читаем до того, как сохранить новый.
+        const std::int64_t now = std::time(nullptr);
+        const History history(platform::scans_folder());
+        Disk& disk = *ready->disk;
+        if (demo) disk.scans = {now - 30 * 86400, now - 7 * 86400};
+        else disk.scans = history.times(disk.tree.name(disk.tree.root()));
+        disk.base = load_snapshot(disk, best_time(disk.scans, now));
+        ready->town = build_town(disk, disk.tree.root());
         if (ready->town.model.city.buildings.empty())
             return finish(State::Failed, "Здесь нет файлов, которые занимают место.");
+        if (!demo && !cancel) history.save(take_snapshot(disk.tree, now));
         const std::lock_guard lock(mutex);
         city = std::move(ready);
         state = cancel ? State::Cancelled : State::Ready;

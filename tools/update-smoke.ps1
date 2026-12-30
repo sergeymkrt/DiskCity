@@ -40,6 +40,9 @@ function Install([string]$folder, [string[]]$more = @()) {
     $p = Start-Process "$folder/$file" -ArgumentList (@("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") + $more) -PassThru -Wait
     if ($p.ExitCode) { throw "Установщик завершился с кодом $($p.ExitCode)" }
 }
+# Пункт «Сканировать в DiskCity» в меню Проводника.
+$menus = "Directory", "Drive", "Directory\Background" | ForEach-Object { "HKCU:\Software\Classes\$_\shell\DiskCity" }
+function Get-Menus { @($menus | Where-Object { Test-Path $_ }).Count }
 function Start-App([string]$exe = "$app\DiskCity.exe") {
     Remove-Item $log -ErrorAction SilentlyContinue
     $p = Start-Process $exe -PassThru
@@ -71,6 +74,7 @@ try {
     Start-Sleep 10
     Close-App $p
     Assert ((Get-Requests) -eq $seen) "версия без установки не ходит в сеть"
+    Assert ((Get-Menus) -eq 0) "версия без установки не трогает меню Проводника"
 
     Install $OldSetup
     Assert ((Get-Installed) -eq "0.0.1") "старая версия установлена"
@@ -82,6 +86,14 @@ try {
     Start-Sleep 10
     Close-App $p
     Assert ((Get-Requests) -eq $seen) "с выключенной настройкой не ходит в сеть"
+    Assert ((Get-Menus) -eq 3) "пункт в меню Проводника есть"
+    $command = (Get-Item "$($menus[1])\command").GetValue("")
+    Assert ($command -eq "`"$app\DiskCity.exe`" `"%V\.`"") "команда меню: $command"
+    "auto_update=0`nexplorer_menu=0`n" | Set-Content -NoNewline "$data\settings.txt"
+    $p = Start-App
+    Start-Sleep 5
+    Close-App $p
+    Assert ((Get-Menus) -eq 0) "с выключенной настройкой пункта в меню нет"
     Remove-Item "$data\settings.txt"
 
     # Файл не совпал с описанием: не ставится.
@@ -127,7 +139,7 @@ try {
 
     # Удаление не оставляет следов.
     $u = Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -PassThru -Wait
-    Wait-For "программа удалена" 30 { -not (Test-Path $app) -and -not (Test-Path $key) -and -not (Test-Path $data) }
+    Wait-For "программа удалена" 30 { -not (Test-Path $app) -and -not (Test-Path $key) -and -not (Test-Path $data) -and (Get-Menus) -eq 0 }
 } finally {
     Get-Process DiskCity -ErrorAction SilentlyContinue | Stop-Process -Force
     Stop-Process -Id $server.Id -ErrorAction SilentlyContinue

@@ -10,6 +10,46 @@
 
 using namespace diskcity;
 
+// Условия в запросе: размер, дата, вид и маска.
+void filters() {
+    constexpr std::int64_t kNow = 1800000000, kDay = 86400;
+    constexpr std::uint64_t kMB = 1 << 20;
+    Tree t(u"C:\\Тест");
+    const Entry in[] = {{.name = u"Отпуск", .directory = true},
+                        {.name = u"старый фильм.mkv", .size = 3000 * kMB, .mtime = kNow - 800 * kDay},
+                        {.name = u"новый фильм.MP4", .size = 2000 * kMB, .mtime = kNow - 2 * kDay},
+                        {.name = u"clip.mp4", .size = 5 * kMB, .mtime = kNow - 400 * kDay},
+                        {.name = u"backup.zip", .size = 1500 * kMB, .mtime = kNow - 500 * kDay},
+                        {.name = u"без даты.zip", .size = 1100 * kMB}};
+    const NodeId a = t.add_children(0, in);
+    const Entry deep[] = {{.name = u"clip2.mp4", .size = 1200 * kMB, .mtime = kNow - 20 * kDay}};
+    const NodeId d = t.add_children(a, deep);
+    t.finish();
+    const auto look = [&](std::u16string_view q) { return find(t, parse_query(q, kNow), 10).best; };
+    using L = std::vector<NodeId>;
+
+    check(look(u"тип:видео > 1 ГБ старше года") == L{a + 1}, "big old videos");
+    check(look(u">1гб") == look(u"больше 1 ГБ") && look(u">1гб") == look(u"> 1024") && look(u">1гб") == look(u">=1gb") &&
+              look(u">1гб") == L{a + 1, a + 2, a + 4, d, a + 5}, "ways to write a size");
+    check(look(u"<10 мб") == L{a + 3} && look(u"> 1,4 ГБ < 1.5гб") == L{a + 4}, "size between two edges");
+    check(look(u"новее недели") == L{a + 2} && look(u"новее 1 месяца") == L{a + 2, d}, "fresh files, never folders");
+    check(look(u"старше 2 лет") == L{a + 1}, "a file without a date is not old");
+    check(look(u"*.mp4") == L{a + 2, d, a + 3} && look(u"*.zip;*.MKV") == L{a + 1, a + 4, a + 5}, "masks");
+    check(look(u"clip?.*") == L{d} && look(u"clip*") == L{d, a + 3}, "mask fits the whole name");
+    check(look(u"отпуск > 1 ГБ") == L{a} && look(u"отпуск > 2 ГБ").empty(), "folders by name and size");
+    check(look(u"фильм >") == look(u"фильм") && look(u"фильм > ") == look(u"фильм"), "unfinished size is ignored");
+    check(look(u"старше").empty() && look(u"старый") == L{a + 1}, "other words stay words");
+    check(!matches_mask(u"abc", u"a?") && matches_mask(u"abcabd", u"*ab?") && matches_mask(u"", u"*") && !matches_mask(u"", u"?"),
+          "mask rules");
+    check(matches_mask(std::u16string(30000, u'a'), u"*a*a*a*b") == false, "no explosion on bad masks");
+
+    check(with_filter(u"фильм >1 ГБ  старше года", Filter::Size, u"> 10 ГБ") == u"фильм старше года > 10 ГБ", "filter is replaced");
+    check(with_filter(u"> 1 ГБ", Filter::Size, u"").empty(), "filter is removed");
+    check(with_filter(u"", Filter::Type, u"тип:видео") == u"тип:видео", "filter is added");
+    check(parse_query(u"тип:видео кот > 1  ГБ", kNow).text_of(Filter::Size) == u"> 1 ГБ", "text of a filter");
+    check(parse_query(u" > ", kNow).empty() && parse_query(u"тип:", kNow).empty(), "nothing to search yet");
+}
+
 int main() {
     Tree t(u"C:\\Тест");
     const Entry top[] = {{.name = u"Фильмы", .directory = true},
@@ -42,6 +82,8 @@ int main() {
     t.remove_file(b);
     check(t.largest_files(1) == std::vector<NodeId>{b + 1} && find_by_name(t, u"мой", 5).files == 0,
           "removed file is not found");
+
+    filters();
 
     const Tree big = make_demo_tree(1000000, 1800000000);
     const auto ms = [](auto from) {

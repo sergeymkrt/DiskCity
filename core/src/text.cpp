@@ -74,13 +74,18 @@ std::string grouped(std::uint64_t n) {
     return out;
 }
 
-std::string date(std::int64_t unix_seconds) {
+namespace {
+std::string formatted(std::int64_t unix_seconds, const char* format) {
     const std::time_t when = std::time_t(unix_seconds);
     char buf[32] = "";
     if (const std::tm* parts = unix_seconds > 0 ? std::localtime(&when) : nullptr)
-        std::strftime(buf, sizeof buf, "%d.%m.%Y", parts);
+        std::strftime(buf, sizeof buf, format, parts);
     return buf;
 }
+} // namespace
+
+std::string date(std::int64_t unix_seconds) { return formatted(unix_seconds, "%d.%m.%Y"); }
+std::string moment(std::int64_t unix_seconds) { return formatted(unix_seconds, "%d.%m %H:%M"); }
 
 std::string wrapped_path(std::u16string_view path, std::size_t columns, std::size_t max_lines) {
     std::vector<std::u16string_view> lines;

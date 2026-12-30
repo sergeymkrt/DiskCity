@@ -3,6 +3,7 @@
 
 #include <diskcity/city_model.hpp>
 #include <diskcity/duplicates.hpp>
+#include <diskcity/history.hpp>
 #include <diskcity/overview.hpp>
 #include <diskcity/scanner.hpp>
 
@@ -59,6 +60,8 @@ struct Disk {
     ScanProgress scan;
     bool demo = false; // файлы выдуманные
     std::vector<NodeId> system; // системные папки: лишнего в них не ищем
+    std::vector<std::int64_t> scans;      // когда это место сканировали раньше
+    std::shared_ptr<const Snapshot> base; // с каким из них сравниваем, пусто в первый раз
     mutable std::shared_mutex guard;
 };
 
@@ -68,8 +71,17 @@ struct Town {
     CityModel model;
     std::vector<NodeId> largest; // самые большие файлы внутри
     Overview overview;           // типы, старые файлы, кэш
+    Growth growth;               // что изменилось с прошлого сканирования
 };
 Town build_town(const Disk& disk, NodeId root);
+
+// Другой снимок для сравнения. Пусто, если он не прочитался.
+struct Comparison {
+    std::shared_ptr<const Snapshot> base;
+    NodeId folder = 0;
+    Growth growth;
+};
+Comparison compare_with(const Disk& disk, NodeId folder, std::int64_t time);
 
 // Ищет одинаковые файлы внутри папки. Читает содержимое, поэтому может идти долго.
 Duplicates search_duplicates(const Disk& disk, NodeId folder, DuplicateProgress& progress);
