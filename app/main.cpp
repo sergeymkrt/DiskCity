@@ -839,8 +839,8 @@ struct View {
     void start_updates() {
         if (!dc::platform::installed() || options.smoke_seconds > 0) return;
         settings = dc::platform::load_settings();
-        // Каждый раз заново: программу могли переставить в другую папку.
-        if (settings.explorer_menu) apply_explorer_menu();
+        // При каждом запуске приводим меню к настройке: программу могли и переставить в другую папку.
+        apply_explorer_menu();
         just_updated = options.updated;
         look_for_updates();
     }
@@ -1478,7 +1478,7 @@ struct View {
     Element search_card() {
         // Таблице папок нужны четыре столбца: в широком окне панель раздвигается.
         const bool table = query.empty() && list_open && tab == Tab::Folders;
-        const float kInner = table && area.w > 1200 ? 440 : 360;
+        const float kInner = table && area.w > 1200 ? 440.0f : 360.0f;
         float extra = 0; // насколько всё над списком выше обычного
         Element c = card();
         c.absolute().top(16).right(16).px(14).py(14);
