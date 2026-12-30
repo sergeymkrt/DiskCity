@@ -188,6 +188,17 @@ int main() {
         const fs::path f = deep / L"глубоко.txt";
         write(L"\\\\?\\" + f.wstring(), "deep");
         check(ask(f).refusal == R::PathTooLong && there(f), "path over 260 characters is refused, not erased");
+        // Почти предельная длина ещё годится. Длиннее Windows стёрла бы файл молча.
+        for (const std::size_t length : {240, 247, 248, 255, 258, 259}) {
+            fs::path p = base;
+            while (p.wstring().size() + 60 < length) p /= std::wstring(40, L'п');
+            fs::create_directories(p);
+            p /= std::wstring(length - p.wstring().size() - 1, L'к');
+            write(L"\\\\?\\" + p.wstring(), "edge");
+            const TrashResult r = move_to_trash(ask(p));
+            std::printf("   length %zu: %d, %d\n", length, int(r.state), int(r.refusal));
+            check(p.wstring().size() == length && r.state == S::Moved, "path just under the limit goes to the bin");
+        }
     }
     { // Папки, ссылки и обходные пути к системным файлам.
         check(ask(base).refusal == R::NotAFile, "a folder is refused");

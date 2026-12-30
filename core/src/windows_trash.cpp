@@ -195,6 +195,7 @@ TrashRefusal inspect(const std::u16string& path, TrashCheck& c) {
     wchar_t shell[32768];
     const DWORD n = GetFullPathNameW(w(real), DWORD(std::size(shell)), shell, nullptr);
     if (n == 0 || n >= std::size(shell) || u16(shell) != real) return TrashRefusal::BadName;
+    // Такой файл Windows стирает мимо корзины и молчит, даже если просить предупредить.
     if (real.size() >= MAX_PATH) return TrashRefusal::PathTooLong;
 
     if (const auto bin = check_recycle_bin(c); bin != TrashRefusal::None) return bin;
