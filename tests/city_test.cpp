@@ -170,6 +170,12 @@ int main() {
 
     check(files_count(1) == "1 файл" && files_count(22) == "22 файла" && files_count(11) == "11 файлов",
           "Russian plural forms");
+    check(human(1536) == "1,5 КБ" && human(7) == "7 Б", "sizes use a decimal comma");
+    check(wrapped_path(u"C:\\one\\two", 40) == "C:\\one\\two", "short path stays on one line");
+    check(wrapped_path(u"C:\\one\\two", 8) == "C:\\one\\\ntwo", "path breaks after a slash");
+    check(wrapped_path(u"abcdefgh", 3) == "abc\ndef\ngh", "long name breaks anywhere");
+    check(wrapped_path(u"ab\xd83d\xde00z", 3) == "ab\n\xf0\x9f\x98\x80z", "emoji is not torn apart");
+    check(wrapped_path(std::u16string(5000, u'x'), 50).size() < 420, "endless path is shortened");
     check(grouped(1304310) == "1\u00a0304\u00a0310" && grouped(999) == "999", "digits are grouped");
     return failures;
 }

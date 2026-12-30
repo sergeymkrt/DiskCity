@@ -53,6 +53,23 @@ bool secondary_button_down() {
 
 double double_click_seconds() { return GetDoubleClickTime() / 1000.0; }
 
+Moves held_moves() {
+    Moves m;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    if (owner != GetCurrentProcessId()) return m;
+    const auto down = [](UINT key) { return key && (GetAsyncKeyState(int(key)) & 0x8000) != 0; };
+    if (down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)) return m;
+    // Буквы ищем по месту на клавиатуре: работает и в русской раскладке, и в AZERTY.
+    const auto at = [&](UINT place) { return down(MapVirtualKeyW(place, MAPVK_VSC_TO_VK)); };
+    const auto axis = [](bool plus, bool minus) { return float(plus) - float(minus); };
+    m.forward = axis(at(0x11) || down(VK_UP), at(0x1f) || down(VK_DOWN));    // W, S
+    m.right = axis(at(0x20) || down(VK_RIGHT), at(0x1e) || down(VK_LEFT));   // D, A
+    m.turn = axis(at(0x12), at(0x10));                                      // E, Q
+    m.fast = down(VK_SHIFT);
+    return m;
+}
+
 std::vector<std::u16string> arguments(int, char**) {
     // argv у main приходит в старой кодировке и теряет часть Unicode.
     std::vector<std::u16string> out;
@@ -77,7 +94,7 @@ std::vector<Drive> drives() {
         Drive d;
         d.root = reinterpret_cast<const char16_t*>(root);
         if (type == DRIVE_REMOTE) {
-            d.label = u"сетевой";
+            d.label = u"сетевой диск";
         } else {
             ULARGE_INTEGER total{}, free{};
             if (!GetDiskFreeSpaceExW(root, nullptr, &total, &free)) continue; // нет носителя
@@ -123,6 +140,10 @@ std::shared_ptr<DirectoryReader> disk_reader() { return make_windows_reader(); }
 
 #else // Linux: только для проверки окна, продукт выпускается под Windows.
 
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+
+#include <chrono>
 #include <filesystem>
 
 namespace diskcity::platform {
@@ -157,6 +178,22 @@ void init_process() {}
 void show_error(const std::string& text) { std::fprintf(stderr, "DiskCity: %s\n", text.c_str()); }
 bool secondary_button_down() { return true; }
 double double_click_seconds() { return 0.4; }
+Moves held_moves() {
+    static Display* display = XOpenDisplay(nullptr);
+    Moves m;
+    if (!display) return m;
+    char keys[32];
+    XQueryKeymap(display, keys);
+    const auto down = [&](KeySym s) {
+        const KeyCode c = XKeysymToKeycode(display, s);
+        return float(keys[c / 8] >> (c % 8) & 1);
+    };
+    m.forward = down(XK_w) - down(XK_s);
+    m.right = down(XK_d) - down(XK_a);
+    m.turn = down(XK_e) - down(XK_q);
+    m.fast = down(XK_Shift_L) > 0;
+    return m;
+}
 std::vector<std::u16string> arguments(int argc, char** argv) {
     std::vector<std::u16string> out;
     for (int i = 1; i < argc; ++i) out.push_back(fs::path(argv[i]).u16string());

@@ -16,6 +16,14 @@ std::vector<std::u16string> arguments(int argc, char** argv); // без имен
 bool secondary_button_down();            // правая или средняя кнопка мыши зажата
 double double_click_seconds();
 
+// Клавиши движения, зажатые сейчас: WASD или стрелки, Q и E, Shift.
+struct Moves {
+    float right = 0, forward = 0, turn = 0;
+    bool fast = false;
+    explicit operator bool() const { return right != 0 || forward != 0 || turn != 0; }
+};
+Moves held_moves();                      // пусто, если активно другое окно
+
 struct Drive {
     std::u16string root;  // «C:\»
     std::u16string label;

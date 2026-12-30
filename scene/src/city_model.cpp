@@ -48,6 +48,12 @@ const char* type_name(FileType type) {
     return names[int(type)];
 }
 
+const char* type_of_file(FileType type) {
+    constexpr const char* names[kFileTypeCount] = {"файл", "видео", "файл игры",
+                                                   "архив", "код",  "картинка"};
+    return names[int(type)];
+}
+
 std::uint32_t CityModel::building_of(std::uint32_t box) const {
     return box < owner_.size() && !(owner_[box] & kDistrictBit) ? owner_[box] : kNone;
 }

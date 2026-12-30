@@ -25,6 +25,7 @@ namespace {
 
 constexpr int kRight = 1, kMiddle = 2;           // номера кнопок GLFW
 constexpr int kEscape = 256, kHome = 268;        // клавиши GLFW
+constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
 constexpr float kPoll = 0.1f;                    // как часто спрашивать фоновые потоки
 
@@ -118,10 +119,11 @@ struct View {
         dc::scene::set_city(city->model.boxes, city->model.clusters);
         home = dc::Camera{};
         home.pitch = 0.8f;
-        home.distance = 1550;
+        // Если файлов мало, здания огромные: отъезжаем, чтобы влезли и крыши.
+        home.distance = 1550 + 1.6f * std::max(0.0f, city->model.clusters[0].top - 200);
         // Ближний угол из-за перспективы крупнее, поэтому центр кадра чуть ближе к нам.
         home.target = {std::sin(home.yaw) * 90, 0, std::cos(home.yaw) * 90};
-        home.max_distance = 4000;
+        home.max_distance = 2.6f * home.distance;
         home.bound = 700;
         // Город открывается коротким снижением.
         camera = home;
@@ -228,12 +230,10 @@ struct View {
 
     std::string describe(double fps) const {
         const auto s = dc::scene::stats();
+        if (fps <= 0) return "Город неподвижен, кадры не рисуются";
         char buf[160];
-        if (fps > 0)
-            std::snprintf(buf, sizeof buf, "%.0f fps  ·  %.2f мс  ·  %ux%u  ·  в кадре: ", fps,
-                          1000.0 / fps, s.pixel_width, s.pixel_height);
-        else
-            std::snprintf(buf, sizeof buf, "Покой, кадры не рисуются  ·  на экране: ");
+        std::snprintf(buf, sizeof buf, "%.0f fps  ·  %u×%u  ·  блоков в кадре: ", fps, s.pixel_width,
+                      s.pixel_height);
         return buf + dc::grouped(s.boxes);
     }
 
@@ -245,6 +245,18 @@ struct View {
         sample_frames = dc::scene::stats().frames;
         surface->request_invalidate();
         ui->schedule_after(0.0f, [this] { tick(); });
+    }
+
+    // Движение с клавиатуры. Скорость растёт с высотой: издалека быстрее.
+    bool drive(float dt) {
+        if (screen != Screen::City || panning) return false;
+        const auto m = dc::platform::held_moves();
+        if (!m) return false;
+        const float step = goal.distance * (m.fast ? 1.5f : 0.5f) * dt /
+                           std::max(1.0f, std::hypot(m.right, m.forward));
+        goal.walk(m.right * step, m.forward * step);
+        goal.yaw += m.turn * dt * 1.2f;
+        return true;
     }
 
     void tick() {
@@ -261,7 +273,8 @@ struct View {
                 goal.yaw += dt * 0.35f;
                 camera.yaw += dt * 0.35f;
             }
-            moving = camera.approach(goal, dt);
+            const bool walking = drive(dt);
+            moving = camera.approach(goal, dt) || walking;
         }
         dc::scene::set_camera(camera);
         surface->request_invalidate();
@@ -417,8 +430,8 @@ struct View {
         Element c = card();
         c.w(px(440)).gap(12).px(24).py(22);
         c.child(label("DiskCity", 26, 0xEAF2FF));
-        c.child(label("Выберите, что показать городом. Читается только список файлов: "
-                      "сами файлы не открываются и не меняются.", 13, 0x9FB0D8));
+        c.child(label("Выберите диск или папку. Программа читает только список файлов: "
+                      "сами файлы она не открывает и не меняет.", 13, 0x9FB0D8));
         if (!message.empty()) c.child(label(message, 14, 0xFFB03A));
         if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, 0x9FB0D8));
         for (const auto& d : drives) {
@@ -485,7 +498,9 @@ struct View {
         c.child(name);
         c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 13, 0x9FB0D8));
         if (const auto n = city->scan.denied + city->scan.failed)
-            c.child(label("Папок без доступа пропущено: " + dc::grouped(n), 12, 0x9FB0D8));
+            c.child(label("Не удалось прочитать папок: " + dc::grouped(n), 12, 0x9FB0D8));
+        if (const auto n = city->scan.cloud_files)
+            c.child(label("Только в облаке, без размера: " + dc::files_count(n), 12, 0x9FB0D8));
         Element row = div();
         row.flex().gap(8);
         row.child(button("Весь город", false, [this] { fly(home); }));
@@ -509,6 +524,7 @@ struct View {
         }
         c.child(row);
         c.child(label("Чем свежее файл, тем ярче здание", 11, 0x9FB0D8));
+        c.child(label("WASD: движение, с Shift быстрее  ·  Q и E: поворот", 11, 0x9FB0D8));
         return c;
     }
 
@@ -524,15 +540,15 @@ struct View {
             const dc::Node& n = tree[id];
             f.title = (id == tree.root() ? "" : "Папка ") + dc::utf8(tree.name(id));
             f.line = dc::human(n.size) + "  ·  " + dc::files_count(n.file_count);
-            f.path = dc::utf8(tree.path(id));
+            f.path = dc::wrapped_path(tree.path(id), 56);
         } else if (const auto i = m.building_of(box); i != dc::CityModel::kNone) {
             const dc::Building& b = m.city.buildings[i];
             f.title = b.group ? "Ещё " + dc::files_count(b.file_count) : dc::utf8(tree.name(b.node));
-            f.line = dc::human(b.size) + (b.group ? "  ·  мелкие, показаны вместе"
-                                                  : std::string("  ·  ") + dc::type_name(b.type));
+            f.line = dc::human(b.size) + (b.group ? "  ·  мелкие файлы, показаны вместе"
+                                                  : std::string("  ·  ") + dc::type_of_file(b.type));
             if (const std::string when = dc::date(b.mtime); !when.empty() && !b.group)
                 f.line += "  ·  изменён " + when;
-            f.path = dc::utf8(tree.path(b.node));
+            f.path = dc::wrapped_path(tree.path(b.node), 56);
         }
         return f;
     }
@@ -580,7 +596,13 @@ struct View {
         else if (code == kEscape && screen == Screen::Start && city) back_to_city();
         else if (code == kEscape && screen == Screen::City && selected != dc::kNoBox) deselect();
         else if (code == kHome && screen == Screen::City) fly(home);
-        else return false;
+        else if (screen == Screen::City &&
+                 std::find(std::begin(kMoveKeys), std::end(kMoveKeys), code) != std::end(kMoveKeys)) {
+            // Дальше tick() сам смотрит, какие клавиши ещё зажаты.
+            if (!dc::platform::held_moves()) return false;
+            take_control();
+            wake();
+        } else return false;
         return true;
     }
 
@@ -619,7 +641,8 @@ struct View {
         if (screen == Screen::City) {
             root.child(summary_card()).child(legend());
             Element meter = label(status, 12, 0x9FB0D8);
-            meter.key("status").absolute().top(16).right(16).w(px(420));
+            meter.key("status").absolute().top(16).right(16).w(px(330));
+            meter.px(12).py(6).rounded(9).bg(rgba(0x0A0F22, 180));
             meter.ignore_pointer();
             root.child(meter);
             if (selected != dc::kNoBox) root.child(selection_card());
@@ -658,7 +681,7 @@ int main(int argc, char** argv) {
     so.mode = native::NativeSurfaceMode::GpuCommands;
     auto surface = module ? native::NativeSurface::create(module, so, &error) : nullptr;
     if (!surface) {
-        dc::platform::show_error("Не удалось запустить рендер: " + error);
+        dc::platform::show_error("Не удалось запустить отрисовку города: " + error);
         return 1;
     }
 
@@ -679,7 +702,7 @@ int main(int argc, char** argv) {
     surface->set_repaint_callback({});
     if (code != 0) {
         dc::platform::show_error(
-            "Не удалось открыть окно или запустить видеокарту.\n"
+            "Не удалось открыть окно или подключиться к видеокарте.\n"
             "Подробности в файле %LOCALAPPDATA%\\DiskCity\\log.txt");
         return code;
     }

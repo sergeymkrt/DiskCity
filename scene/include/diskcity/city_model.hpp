@@ -30,7 +30,8 @@ CityModel make_city_model(City city, std::int64_t now);
 
 // 0xRRGGBB, для подписей в окне.
 std::uint32_t type_color(FileType type);
-const char* type_name(FileType type);
+const char* type_name(FileType type);      // «архивы», для списка цветов
+const char* type_of_file(FileType type);   // «архив», для одного файла
 
 // Камера, при которой объект виден целиком.
 Camera frame_box(const Camera& now, const Box& box);

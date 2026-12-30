@@ -123,9 +123,18 @@ struct Camera {
             move = *a - *b;
         } else {
             const float unit = 2.0f * std::tan(fov_y * 0.5f) * distance / h;
-            const Vec3 ahead{-std::sin(yaw), 0, -std::cos(yaw)};
-            move = basis().right * ((x0 - x1) * unit) + ahead * ((y1 - y0) * unit);
+            move = along((x0 - x1) * unit, (y1 - y0) * unit);
         }
+        shift(move);
+    }
+
+    // Сдвиг по земле относительно взгляда: вправо и вперёд.
+    void walk(float right, float forward) { shift(along(right, forward)); }
+
+    [[nodiscard]] Vec3 along(float right, float forward) const {
+        return basis().right * right + Vec3{-std::sin(yaw), 0, -std::cos(yaw)} * forward;
+    }
+    void shift(Vec3 move) {
         target.x = std::clamp(target.x + move.x, -bound, bound);
         target.z = std::clamp(target.z + move.z, -bound, bound);
     }

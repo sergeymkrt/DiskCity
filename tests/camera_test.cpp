@@ -81,6 +81,18 @@ int main() {
     sky.pan(640, 0, 700, 0, w, h);
     check(!near(sky.target.x, low.target.x, 0.01f), "dragging the sky still moves the city");
 
+    Camera walker = c;
+    walker.walk(0, 50);
+    project(c, walker.target, w, h, x, y, z);
+    check(near(x, 640, 0.5f) && y < 400, "walking forward goes up the screen");
+    walker = c;
+    walker.walk(50, 0);
+    project(c, walker.target, w, h, x, y, z);
+    check(x > 640 && near(y, 400, 0.5f), "walking right goes right on the screen");
+    walker.bound = 100;
+    for (int i = 0; i < 50; ++i) walker.walk(50, 50);
+    check(std::fabs(walker.target.x) <= 100 && std::fabs(walker.target.z) <= 100, "city edge stops walking");
+
     // Полёт: начинается и кончается где надо, без рывков, поднимается по дороге.
     Camera far_away = c;
     far_away.target = {-400, 0, 350};
