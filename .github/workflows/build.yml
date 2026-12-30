@@ -1,15 +1,19 @@
 name: Сборка
 
+# Ветки собираются один раз, через pull request. Ветку без него можно собрать вручную.
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Новый пуш в ветку отменяет её старую сборку. В master у каждого коммита своя
+# группа, чтобы следующий мердж не отменил релиз предыдущего.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -117,3 +121,36 @@ jobs:
           name: smoke
           path: out/smoke
           retention-days: 14
+
+  # Каждый мердж в master становится релизом, если сборка, тесты и пробный запуск прошли.
+  release:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiskCity-windows-x64
+          path: out/package
+
+      # Версия: первые два числа из CMakeLists.txt, третье - номер сборки.
+      - name: Релиз
+        run: |
+          base=$(sed -nE 's/^project\(DiskCity VERSION ([0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)
+          test -n "$base"
+          tag="v$base.$GITHUB_RUN_NUMBER"
+          zip="$PWD/out/DiskCity-windows-x64.zip"
+          (cd out/package && zip -qr "$zip" DiskCity)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$zip" --clobber
+          else
+            gh release create "$tag" "$zip" --target "$GITHUB_SHA" --title "DiskCity ${tag#v}" --generate-notes
+          fi
