@@ -32,6 +32,7 @@ constexpr int kEscape = 256, kTab = 258, kBackspace = 259, kDelete = 261, kHome 
 constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
 constexpr float kPoll = 0.1f, kPollSoon = 0.02f; // как часто спрашивать фоновые потоки
+constexpr float kUpdateEvery = 6 * 3600;         // как часто искать обновление, пока окно открыто
 constexpr std::size_t kFoundRows = 60;           // столько строк показывает поиск
 
 double now_seconds() {
@@ -44,6 +45,7 @@ struct Options {
     std::size_t demo_files = 0;
     bool vsync = true;
     bool spin = false;
+    bool updated = false;     // нас открыл установщик после обновления
     double smoke_seconds = 0; // >0: показать город столько секунд и выйти (проверка в CI)
 };
 
@@ -62,6 +64,16 @@ struct Removal {
     dc::NodeId node = dc::kNoNode;
     dc::TrashCheck check;
     std::string why;
+};
+
+// Обновление установленной программы.
+struct Updating {
+    enum class Step { Idle, Checking, Downloading, Latest, Failed, Ready };
+    Step step = Step::Idle;
+    dc::platform::ReadyUpdate update;
+    std::string problem;
+    bool hidden = false; // человек закрыл карточку о готовом обновлении
+    bool reopen = false; // выходим, чтобы обновиться и открыться снова
 };
 
 struct View {
@@ -109,6 +121,16 @@ struct View {
     bool notice_bin = false; // с кнопкой «Открыть корзину»
     std::uint64_t notice_timer = 0;
     dc::Later<bool> shell_later; // Проводник
+
+    // Настройки и обновление
+    bool settings_open = false, just_updated = false;
+    dc::Settings settings;
+    Updating updating;
+    dc::Later<dc::platform::FoundUpdate> find_later;
+    dc::Later<dc::platform::ReadyUpdate> download_later;
+
+    // Поверх окна открыт вопрос или настройки: город и клавиши не отвечают.
+    bool modal() const { return removal.has_value() || settings_open; }
 
     // Камера и мышь
     dc::Camera camera, goal, home;
@@ -314,7 +336,7 @@ struct View {
     }
 
     // Буквы идут в поле поиска, а не в управление камерой.
-    bool typing() const { return screen == Screen::City && !removal && ui->text_input_focused(); }
+    bool typing() const { return screen == Screen::City && !modal() && ui->text_input_focused(); }
 
     // ---- Удаление ----
 
@@ -438,7 +460,9 @@ struct View {
                 refresh();
             }
             if (auto r = move_later.take(); r && removal) finish_removal(*r);
-            if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть папку.");
+            if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть.");
+            if (auto f = find_later.take()) found_update(std::move(*f));
+            if (auto u = download_later.take()) downloaded(std::move(*u));
             if (auto d = drives_later.take()) {
                 drives = std::move(*d);
                 refresh();
@@ -465,9 +489,92 @@ struct View {
                 refresh();
             }
             if (loader || drives_later.pending() || folder_later.pending() || town_later.pending() ||
-                found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending())
+                found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending() ||
+                find_later.pending() || download_later.pending())
                 poll();
         });
+    }
+
+    // ---- Обновление ----
+
+    void start_updates() {
+        if (!dc::platform::installed() || options.smoke_seconds > 0) return;
+        settings = dc::platform::load_settings();
+        just_updated = options.updated;
+        look_for_updates();
+    }
+
+    // Сразу при запуске и потом изредка. С выключенной настройкой в сеть не ходим.
+    void look_for_updates() {
+        if (settings.auto_update) check_updates();
+        ui->schedule_after(kUpdateEvery, [this] { look_for_updates(); });
+    }
+
+    void check_updates() {
+        if (find_later.pending() || download_later.pending() || updating.step == Updating::Step::Ready) return;
+        updating.step = Updating::Step::Checking;
+        find_later = dc::Later<dc::platform::FoundUpdate>::run(dc::platform::find_update);
+        poll();
+        refresh();
+    }
+
+    void found_update(dc::platform::FoundUpdate f) {
+        updating.problem = f.problem;
+        if (!f.problem.empty()) {
+            updating.step = Updating::Step::Failed;
+        } else if (f.info.version.empty()) {
+            updating.step = Updating::Step::Latest;
+        } else {
+            updating.step = Updating::Step::Downloading;
+            updating.update.info = f.info;
+            download_later = dc::Later<dc::platform::ReadyUpdate>::run(
+                [info = f.info] { return dc::platform::download_update(info); });
+        }
+        refresh();
+    }
+
+    void downloaded(dc::platform::ReadyUpdate u) {
+        updating.problem = u.problem;
+        updating.step = u.setup.empty() ? Updating::Step::Failed : Updating::Step::Ready;
+        updating.update = std::move(u);
+        refresh();
+    }
+
+    // Эту версию уже ставили, но программа осталась старой: сами больше не пробуем.
+    bool tried_already() const { return settings.tried == updating.update.info.version; }
+    bool update_waiting() const { return updating.step == Updating::Step::Ready && !updating.hidden && !settings_open; }
+
+    void update_now() {
+        if (dc::platform::other_copy_open()) {
+            updating.problem = "Сначала закройте остальные окна DiskCity.";
+            return refresh();
+        }
+        updating.reopen = true;
+        ui->window_close();
+    }
+
+    // Окно уже закрыто.
+    void finish_update() {
+        if (updating.step != Updating::Step::Ready) return;
+        if (!updating.reopen && (!settings.auto_update || tried_already())) return;
+        if (!dc::platform::start_update(updating.update, updating.reopen) && updating.reopen)
+            dc::platform::show_error("Не удалось запустить установщик обновления. Скачайте его со страницы релизов.");
+    }
+
+    void open_settings() {
+        settings_open = true;
+        set_hovered(dc::kNoBox);
+        refresh();
+    }
+    void close_settings() {
+        settings_open = false;
+        refresh();
+    }
+    void set_auto_update(bool on) {
+        settings.auto_update = on;
+        dc::platform::save_settings(settings);
+        if (on) check_updates();
+        refresh();
     }
 
     // ---- Город под курсором ----
@@ -487,7 +594,7 @@ struct View {
     }
 
     void update_hover() {
-        const bool look = mouse_inside && !removal && !panning && !rotating && !flight.active();
+        const bool look = mouse_inside && !modal() && !panning && !rotating && !flight.active();
         const auto h = look ? hit_at(mouse_x, mouse_y) : std::nullopt;
         set_hovered(h ? h->box : dc::kNoBox);
     }
@@ -586,7 +693,7 @@ struct View {
 
     // Движение с клавиатуры. Скорость растёт с высотой: издалека быстрее.
     bool drive(float dt) {
-        if (screen != Screen::City || panning || removal || typing()) return false;
+        if (screen != Screen::City || panning || modal() || typing()) return false;
         const auto m = dc::platform::held_moves();
         if (!m) return false;
         const float step = goal.distance * (m.fast ? 1.5f : 0.5f) * dt /
@@ -785,6 +892,7 @@ struct View {
             poll();
             refresh();
         }));
+        row.child(button("Настройки", Look::Quiet, [this] { open_settings(); }));
         if (city) row.child(button("Назад к городу", Look::Quiet, [this] { back_to_city(); }));
         c.child(row);
         return c;
@@ -866,6 +974,7 @@ struct View {
         r.child(button("Общий вид", Look::Quiet, [this] { fly(home); }));
         r.child(button("Обновить", Look::Quiet, [this] { rescan(); }));
         r.child(button("Другая папка", Look::Quiet, [this] { show_start(); }));
+        r.child(button("Настройки", Look::Quiet, [this] { open_settings(); }));
         c.child(r);
         return c;
     }
@@ -1169,9 +1278,85 @@ struct View {
         return c;
     }
 
+    std::string update_text() const {
+        const std::string version = "Версия " + updating.update.info.version;
+        switch (updating.step) {
+        case Updating::Step::Idle: return "Обновления ещё не искали.";
+        case Updating::Step::Checking: return "Ищу обновление…";
+        case Updating::Step::Downloading: return version + " скачивается…";
+        case Updating::Step::Latest: return "Это последняя версия.";
+        case Updating::Step::Failed: return "Не удалось обновить: " + updating.problem + ".";
+        case Updating::Step::Ready: break;
+        }
+        if (!updating.problem.empty()) return updating.problem;
+        if (tried_already()) return version + " в прошлый раз не установилась. Можно попробовать ещё раз.";
+        if (settings.auto_update) return version + " скачана и установится, когда вы закроете программу.";
+        return version + " скачана.";
+    }
+
+    Element update_card() {
+        Element c = card();
+        c.w(px(440));
+        const bool waiting = update_waiting();
+        c.child(label(wrapped(waiting ? update_text() : "DiskCity обновлён до версии " DISKCITY_VERSION ".", 14, 404), 14, kBright));
+        Element r = strip();
+        if (waiting) r.child(button("Обновить сейчас", Look::Main, [this] { update_now(); }));
+        r.child(button(waiting ? "Позже" : "Закрыть", Look::Quiet, [this, waiting] {
+            (waiting ? updating.hidden : just_updated) = waiting;
+            refresh();
+        }));
+        c.child(r);
+        return c;
+    }
+
+    Element settings_card() {
+        constexpr float kInner = 440;
+        Element c = card();
+        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
+        c.child(label("Настройки", 20, kBright));
+        const auto paragraph = [&](const std::string& s, std::uint32_t color) {
+            Element e = label(wrapped(s, 13, kInner - 4), 13, color);
+            e.w(px(kInner));
+            c.child(e);
+        };
+        Element r = strip();
+        if (dc::platform::installed()) {
+            c.child(label("Версия " DISKCITY_VERSION, 14, kText));
+            Element row = strip(10), box = div();
+            box.w(px(20)).h(px(20)).rounded(6).flex().items_center().justify_center();
+            box.bg(settings.auto_update ? rgb(0x9FE8FF) : rgba(0x9FE8FF, 34));
+            if (settings.auto_update) {
+                Element mark = div();
+                box.child(mark.w(px(10)).h(px(10)).rounded(3).bg(rgb(0x0B0E1A)));
+            }
+            row.child(box).child(label("Обновлять автоматически", 15, kBright)).cursor(Cursor::Hand);
+            row.on_click([this] { set_auto_update(!settings.auto_update); });
+            c.child(row);
+            paragraph("Программа сама скачивает новую версию с GitHub и ставит её, когда вы закрываете окно. "
+                      "О вас и ваших файлах она ничего не отправляет. Если выключить, в сеть она не ходит.", kDim);
+            paragraph(update_text(), updating.step == Updating::Step::Failed ? kWarn : kText);
+            if (updating.step == Updating::Step::Ready)
+                r.child(button("Обновить сейчас", Look::Main, [this] { update_now(); }));
+            else if (!find_later.pending() && !download_later.pending())
+                r.child(button("Проверить обновления", Look::Main, [this] { check_updates(); }));
+        } else {
+            c.child(label("Версия " DISKCITY_VERSION ", без установки", 14, kText));
+            paragraph("Эта копия сама не обновляется и в сеть не ходит. Новую версию можно скачать на странице релизов. "
+                      "В Windows там же есть установщик: с ним программа обновляется сама.", kDim);
+        }
+        r.child(button("Страница релизов", Look::Quiet, [this] {
+            if (shell_later.pending()) return;
+            shell_later = dc::Later<bool>::run([] { return dc::platform::open_releases(); });
+            poll();
+        }));
+        r.child(button("Закрыть (Esc)", Look::Quiet, [this] { close_settings(); }));
+        c.child(r);
+        return c;
+    }
+
     // Затемняет город и не пропускает к нему мышь.
-    Element removal_layer() {
-        Element layer = centered(removal_card());
+    Element modal_layer(Element&& content) {
+        Element layer = centered(std::move(content));
         layer.bg(rgba(0x05070F, 150)).ignore_drag().cursor(Cursor::Arrow);
         layer.on_click([] {}).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
         return layer;
@@ -1182,6 +1367,7 @@ struct View {
             if (code == kEscape) close_removal();
             return code != kEscape || removal.has_value();
         }
+        if (settings_open) return code == kEscape ? (close_settings(), true) : true;
         if (screen == Screen::Loading && code == kEscape) return cancel_loading(), true;
         if (screen == Screen::Start && code == kEscape && city) return back_to_city(), true;
         if (screen != Screen::City) return false;
@@ -1216,6 +1402,7 @@ struct View {
             host.add_global_key_handler([this](const GlobalKeyEvent& e) {
                 return KeyResult{.handled = e.pressed() && key(e.key, e.ctrl())};
             });
+            start_updates();
             if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
             else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path));
             else show_start();
@@ -1250,12 +1437,18 @@ struct View {
             else root.child(panels_pill());
             Element corner = div(); // сообщение, под ним карточка
             corner.absolute().bottom(16).left(16).flex_col().gap(10);
+            if (just_updated || update_waiting()) corner.child(update_card());
             if (!notice.empty()) corner.child(notice_card());
             if (selected && panels) corner.child(selection_card());
             root.child(corner);
-            if (hovered != dc::kNoBox && !removal) root.child(tooltip());
-            if (removal) root.child(removal_layer());
+            if (hovered != dc::kNoBox && !modal()) root.child(tooltip());
+            if (removal) root.child(modal_layer(removal_card()));
+        } else if (just_updated || update_waiting()) {
+            Element corner = div();
+            corner.absolute().bottom(16).left(16).child(update_card());
+            root.child(corner);
         }
+        if (settings_open) root.child(modal_layer(settings_card()));
         return root;
     }
 };
@@ -1267,6 +1460,7 @@ Options parse(const std::vector<std::u16string>& args) {
         const bool more = i + 1 < args.size();
         if (args[i] == u"--no-vsync") o.vsync = false;
         else if (args[i] == u"--spin") o.spin = true;
+        else if (args[i] == u"--updated") o.updated = true;
         else if (args[i] == u"--demo" && more) o.demo_files = std::size_t(std::clamp(number(), 1.0, 5e6));
         else if (args[i] == u"--smoke" && more) o.smoke_seconds = number();
         else o.path = args[i];
@@ -1280,6 +1474,7 @@ Options parse(const std::vector<std::u16string>& args) {
 int main(int argc, char** argv) {
     dc::platform::init_process();
     const Options options = parse(dc::platform::arguments(argc, argv));
+    if (!options.updated && dc::platform::being_updated()) return 0; // откроет установщик
 
     std::string error;
     // DLL рендера уже загружена вместе с программой, поэтому имени без пути
@@ -1314,5 +1509,6 @@ int main(int argc, char** argv) {
             "Подробности в журнале: " + dc::platform::log_place());
         return code;
     }
+    view.finish_update();
     return view.exit_code;
 }

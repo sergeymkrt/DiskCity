@@ -1,0 +1,28 @@
+// Правила обновления: что считается новой версией и какому описанию верим.
+#include "check.hpp"
+
+#include <diskcity/update.hpp>
+
+using namespace diskcity;
+
+int main() {
+    check(newer("0.0.45", "0.0.9") && newer("0.1.0", "0.0.99") && newer("1.0.0", "0.9.9"), "numbers, not letters");
+    check(!newer("0.0.45", "0.0.45") && !newer("0.0.44", "0.0.45"), "same and older are not updates");
+    for (const char* bad : {"", "1", "1.2", "1.2.3.4", "1.2.", "v1.2.3", "1.2.3 ", "1.2.-3", "1.2.3/../x", "1.2.99999999999"})
+        check(!parse_version(bad) && !newer(bad, "0.0.1"), bad);
+
+    const std::string hash(64, 'a');
+    const auto u = parse_update("version=0.0.45\r\nsize=33000000\r\nsha256=" + hash + "\r\nfuture=1\r\n");
+    check(u && u->version == "0.0.45" && u->size == 33000000 && u->sha256 == hash, "manifest");
+    check(!parse_update("") && !parse_update("<html>Not Found</html>"), "not a manifest");
+    check(!parse_update("version=0.0.45\nsize=1\nsha256=" + std::string(63, 'a')), "short hash");
+    check(!parse_update("version=0.0.45\nsize=1\nsha256=" + std::string(64, 'Z')), "wrong hash letters");
+    check(!parse_update("version=../../x\nsize=1\nsha256=" + hash), "version is not a path");
+    check(!parse_update("version=0.0.45\nsha256=" + hash), "size is required");
+    check(!parse_update("version=0.0.45\nsize=99999999999\nsha256=" + hash), "too big");
+
+    check(parse_settings("").auto_update, "updates are on by default");
+    const Settings s = parse_settings(format_settings({false, "0.0.45"}));
+    check(!s.auto_update && s.tried == "0.0.45", "settings survive a round trip");
+    return failures ? 1 : 0;
+}

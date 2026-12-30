@@ -236,4 +236,19 @@ bool show_in_folder(const std::u16string& path) {
     return true;
 }
 
+// Архив для Linux сам не обновляется.
+bool installed() { return false; }
+bool being_updated() { return false; }
+Settings load_settings() { return {}; }
+void save_settings(const Settings&) {}
+bool other_copy_open() { return false; }
+FoundUpdate find_update() { return {}; }
+ReadyUpdate download_update(const UpdateInfo&) { return {}; }
+bool start_update(const ReadyUpdate&, bool) { return false; }
+bool open_releases() {
+    if (!has_program("xdg-open")) return false;
+    run({"xdg-open", DISKCITY_RELEASES "/latest"});
+    return true;
+}
+
 } // namespace diskcity::platform

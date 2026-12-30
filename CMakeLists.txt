@@ -4,6 +4,13 @@ project(DiskCity VERSION 0.0.1 LANGUAGES CXX)
 # BambouI собирается отдельно (tools/build-bamboui.ps1 или .sh) и подключается готовым.
 set(BAMBOUI_DIR "" CACHE PATH "Папка установленного BambouI: include, lib, bin")
 
+# Версия: первые два числа отсюда, третье - номер сборки в CI, как у релиза.
+set(DISKCITY_BUILD "0" CACHE STRING "Номер сборки")
+set(DISKCITY_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${DISKCITY_BUILD}")
+file(WRITE "${CMAKE_BINARY_DIR}/version.txt" "${DISKCITY_VERSION}")
+# Откуда установленная программа берёт обновления. Меняется только для проверки в CI.
+set(DISKCITY_RELEASES "https://github.com/sergeymkrt/diskcity/releases" CACHE STRING "Страница релизов")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -24,12 +31,12 @@ enable_testing()
 find_package(Threads REQUIRED)
 add_library(diskcity_core STATIC core/src/tree.cpp core/src/file_type.cpp
             core/src/scanner.cpp core/src/layout.cpp core/src/text.cpp
-            core/src/search.cpp core/src/trash.cpp)
+            core/src/search.cpp core/src/trash.cpp core/src/update.cpp)
 target_include_directories(diskcity_core PUBLIC core/include)
 target_link_libraries(diskcity_core PUBLIC Threads::Threads)
 if(WIN32)
-    target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp core/src/windows_trash.cpp)
-    target_link_libraries(diskcity_core PUBLIC shell32 ole32 uuid advapi32)
+    target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp core/src/windows_trash.cpp core/src/windows_update.cpp)
+    target_link_libraries(diskcity_core PUBLIC shell32 ole32 uuid advapi32 winhttp bcrypt)
 else()
     target_sources(diskcity_core PRIVATE core/src/linux_fs.cpp)
 endif()
@@ -40,7 +47,7 @@ target_include_directories(diskcity_view PUBLIC scene/include)
 target_link_libraries(diskcity_view PUBLIC diskcity_core)
 set_target_properties(diskcity_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-foreach(name scanner layout camera city search trash)
+foreach(name scanner layout camera city search trash update)
     add_executable(${name}_test tests/${name}_test.cpp)
     target_link_libraries(${name}_test PRIVATE diskcity_view)
     add_test(NAME ${name} COMMAND ${name}_test)
@@ -90,6 +97,8 @@ target_link_libraries(diskcity_scene PRIVATE diskcity_view)
 
 add_executable(DiskCity WIN32 app/main.cpp app/demo.cpp app/loader.cpp)
 target_link_libraries(DiskCity PRIVATE diskcity_scene diskcity_view bamboui)
+set_source_files_properties(app/main.cpp app/platform_windows.cpp app/platform_linux.cpp PROPERTIES COMPILE_DEFINITIONS
+    "DISKCITY_VERSION=\"${DISKCITY_VERSION}\";DISKCITY_RELEASES=\"${DISKCITY_RELEASES}\"")
 if(WIN32)
     target_sources(DiskCity PRIVATE app/platform_windows.cpp app/DiskCity.manifest)
     target_link_libraries(DiskCity PRIVATE user32 shell32 ole32)
