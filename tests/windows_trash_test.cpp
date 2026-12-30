@@ -6,6 +6,7 @@
 #include <diskcity/windows_trash.hpp>
 
 #include <windows.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <cstdlib>
