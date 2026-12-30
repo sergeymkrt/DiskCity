@@ -1,0 +1,16 @@
+// Чтение настоящего диска Windows. Файлы никогда не открываются, поэтому
+// OneDrive не получает повода их скачать.
+#pragma once
+
+#include <diskcity/scanner.hpp>
+
+namespace diskcity {
+
+// Приводит ввод человека к полному пути: «c:», «C:/Games/», «"D:\Мои видео"».
+// Пустая строка, если это не путь к диску или сетевой папке.
+std::u16string normalize_root(std::u16string_view input);
+std::shared_ptr<DirectoryReader> make_windows_reader();
+// Занято на диске, если путь это корень диска, иначе 0. Нужно для процентов.
+std::uint64_t used_bytes_of_drive(const std::u16string& root);
+
+} // namespace diskcity

@@ -47,3 +47,27 @@ foreach ($count in 10000, 100000) {
     Copy-Item $log "$Shots/log-$count.txt" -ErrorAction SilentlyContinue
     if ($p.ExitCode -ne 0) { throw "DiskCity завершился с кодом $($p.ExitCode)" }
 }
+
+# Сканер на настоящем диске C: этой машины и сверка с robocopy.
+function Invoke-Scan([string]$path, [string]$name) {
+    $text = & "$dir\DiskCityScan.exe" $path --out "$Shots\$name.html" | Out-String
+    if ($LASTEXITCODE) { Write-Host $text; throw "Сканер завершился с кодом $LASTEXITCODE" }
+    Write-Host ($text -replace "[^\n]*\r(?!\n)", "")
+    if ($text -notmatch '\((\d+) байт\), файлов: (\d+)') { throw "Не нашёл итог сканера" }
+    return [int64]$matches[1], [int64]$matches[2]
+}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$Shots = (Resolve-Path $Shots).Path
+$null = Invoke-Scan "C:\" "plan-c"
+
+$target = $env:ProgramFiles
+$ours = Invoke-Scan $target "plan-program-files"
+$robo = robocopy $target "$env:RUNNER_TEMP\none" /L /E /XJ /BYTES /NFL /NDL /NJH /R:0 /W:0 | Out-String
+$global:LASTEXITCODE = 0
+Write-Host $robo
+$rows = [regex]::Matches($robo, '(?m)^\s*\S+\s*:\s+(\d+)(?:\s+\d+){5}\s*$')
+$files = [int64]$rows[1].Groups[1].Value
+$bytes = [int64]$rows[2].Groups[1].Value
+Write-Host "Сканер: $($ours[1]) файлов, $($ours[0]) байт. robocopy: $files файлов, $bytes байт."
+if ([math]::Abs($ours[1] - $files) -gt $files * 0.001) { throw "Число файлов расходится с robocopy" }
+if ([math]::Abs($ours[0] - $bytes) -gt $bytes * 0.01) { throw "Размер расходится с robocopy" }

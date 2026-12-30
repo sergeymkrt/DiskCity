@@ -9,7 +9,7 @@ $dir = Join-Path $Out "DiskCity"
 Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $dir | Out-Null
 
-Copy-Item "$Build/bin/DiskCity.exe", "$Build/bin/diskcity_scene.dll" $dir
+Copy-Item "$Build/bin/DiskCity.exe", "$Build/bin/DiskCityScan.exe", "$Build/bin/diskcity_scene.dll" $dir
 Copy-Item "$BambouI/bin/*.dll" $dir
 Copy-Item "$BambouI/BambouI-LICENSE.txt" $dir
 
@@ -25,7 +25,7 @@ Copy-Item "$($crt.FullName)/*.dll" $dir
 "@echo off`r`nstart """" ""%~dp0DiskCity.exe"" --no-vsync --spin`r`n" |
     Set-Content -NoNewline -Encoding ascii "$dir/bench-no-vsync.cmd"
 
-$need = "DiskCity.exe", "diskcity_scene.dll", "bamboo.dll", "dxcompiler.dll", "dxil.dll",
+$need = "DiskCity.exe", "DiskCityScan.exe", "diskcity_scene.dll", "bamboo.dll", "dxcompiler.dll", "dxil.dll",
         "d3dcompiler_47.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll"
 foreach ($f in $need) { if (-not (Test-Path "$dir/$f")) { throw "В сборке нет $f" } }
 Get-ChildItem $dir | Format-Table Name, Length
