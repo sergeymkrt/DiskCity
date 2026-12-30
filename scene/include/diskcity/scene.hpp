@@ -3,6 +3,7 @@
 // Все вызовы идут из потока интерфейса.
 #pragma once
 
+#include <diskcity/box.hpp>
 #include <diskcity/camera.hpp>
 
 #include <cstdint>
@@ -20,24 +21,17 @@
 
 namespace diskcity::scene {
 
-// Одно здание, 32 байта. Совпадает со struct Box в шейдере.
-struct Box {
-    float x = 0, z = 0;          // центр основания
-    float width = 1, depth = 1;  // по x и по z
-    float height = 1, base = 0;  // высота и отметка основания
-    std::uint32_t color = 0xffffffff; // 0xAABBGGRR
-    std::uint32_t reserved = 0;
-};
-static_assert(sizeof(Box) == 32);
-
-// Здания загружаются в видеопамять один раз, при следующем кадре.
-DISKCITY_SCENE_API void set_boxes(std::vector<Box> boxes);
+// Коробки загружаются в видеопамять один раз, при следующем кадре. Что из них
+// видно, рендер решает сам по районам.
+DISKCITY_SCENE_API void set_city(std::vector<Box> boxes, std::vector<Cluster> clusters);
 DISKCITY_SCENE_API void set_camera(const Camera& camera);
+// Подсвеченные коробки: под курсором и выбранная. kNoBox, если таких нет.
+DISKCITY_SCENE_API void set_marks(std::uint32_t hovered, std::uint32_t selected);
 
 struct Stats {
     std::uint64_t frames = 0;  // сколько раз сцена реально нарисована
-    std::uint64_t uploads = 0; // сколько раз здания отправлены в видеопамять
-    std::uint32_t boxes = 0;
+    std::uint64_t uploads = 0; // сколько раз город отправлен в видеопамять
+    std::uint32_t boxes = 0;   // нарисовано в последнем кадре
     std::uint32_t pixel_width = 0, pixel_height = 0;
 };
 DISKCITY_SCENE_API Stats stats();

@@ -85,7 +85,7 @@ int run(const std::u16string& typed, std::filesystem::path out, bool open) {
     if (used > p.bytes)
         std::printf("Не видно в городе: %s. Это закрытые папки и служебные данные Windows.\n",
                     human(used - p.bytes).c_str());
-    std::printf("Пропущено: папок без доступа %llu, не прочиталось %llu, ссылок %llu.\n", n(p.denied),
+    std::printf("Пропущено: папок без доступа %llu, не удалось прочитать %llu, ссылок %llu.\n", n(p.denied),
                 n(p.failed), n(p.links));
     std::printf("Только в облаке, не скачивались: файлов %llu, папок %llu.\n\n", n(p.cloud_files),
                 n(p.cloud_folders));
@@ -111,7 +111,7 @@ int run(const std::u16string& typed, std::filesystem::path out, bool open) {
         CoTaskMemFree(base);
     }
     if (!write_plan(out, *tree, city)) {
-        std::printf("План не записался.\n");
+        std::printf("Не удалось записать план.\n");
         return 1;
     }
     std::printf("План города: %s\n", utf8(out.u16string()).c_str());

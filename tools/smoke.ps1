@@ -26,12 +26,17 @@ function Save-Screen([string]$path) {
     Write-Host "SHOT $(Split-Path $path -Leaf) $([Convert]::ToBase64String($ms.ToArray()))"
 }
 
-foreach ($count in 10000, 100000) {
-    $p = Start-Process "$dir\DiskCity.exe" -ArgumentList "--smoke 15 --cubes $count" -PassThru
+function Test-City([string]$name, [string]$what) {
+    Remove-Item $log -ErrorAction SilentlyContinue
+    $p = Start-Process "$dir\DiskCity.exe" -ArgumentList "$what --smoke 10" -PassThru
     $null = $p.Handle # без этого ExitCode останется пустым
-    Start-Sleep 10
-    try { Save-Screen "$Shots/cubes-$count.png" } catch { Write-Warning "Снимок не вышел: $_" }
-    if (-not $p.WaitForExit(30000)) {
+    # Ждём, пока город появится: замеры кадров пишутся в журнал.
+    $until = (Get-Date).AddMinutes(4)
+    while (-not $p.HasExited -and (Get-Date) -lt $until -and
+           -not ((Test-Path $log) -and (Get-Content $log -ErrorAction SilentlyContinue | Out-String) -match "fps")) { Start-Sleep 1 }
+    Start-Sleep 4
+    try { Save-Screen "$Shots/city-$name.png" } catch { Write-Warning "Снимок не вышел: $_" }
+    if (-not $p.WaitForExit(40000)) {
         $p.Refresh()
         Write-Host "Окно: '$($p.MainWindowTitle)', процессор $($p.TotalProcessorTime.TotalSeconds) с"
         Write-Host "Модули: $(($p.Modules | ForEach-Object ModuleName) -join ', ')"
@@ -40,13 +45,24 @@ foreach ($count in 10000, 100000) {
         $p.WaitForExit()
         Write-Host "Журнал есть: $(Test-Path $log)"
         Get-Content $log -ErrorAction SilentlyContinue
-        throw "DiskCity завис на $count кубах"
+        throw "DiskCity завис: $name"
     }
-    Write-Host "== $count кубов, код выхода $($p.ExitCode)"
+    Write-Host "== $name, код выхода $($p.ExitCode)"
     Get-Content $log -ErrorAction SilentlyContinue
-    Copy-Item $log "$Shots/log-$count.txt" -ErrorAction SilentlyContinue
-    if ($p.ExitCode -ne 0) { throw "DiskCity завершился с кодом $($p.ExitCode)" }
+    Copy-Item $log "$Shots/log-$name.txt" -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0) { throw "DiskCity завершился с кодом $($p.ExitCode): $name" }
 }
+
+# Начальный экран: список дисков. Город не нужен, поэтому закрываем сами.
+$start = Start-Process "$dir\DiskCity.exe" -PassThru
+Start-Sleep 8
+try { Save-Screen "$Shots/start.png" } catch { Write-Warning "Снимок не вышел: $_" }
+if ($start.HasExited) { Get-Content $log; throw "Начальный экран закрылся сам" }
+$start.Kill()
+$start.WaitForExit()
+
+Test-City "million" "--demo 1000000"
+Test-City "program-files" "`"$env:ProgramFiles`""
 
 # Сканер на настоящей большой папке и сверка с robocopy. Весь диск C: здесь не
 # берём: первое чтение на медленном диске сервера занимает 5-7 минут.
