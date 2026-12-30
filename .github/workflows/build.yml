@@ -142,9 +142,71 @@ jobs:
           path: out/smoke
           retention-days: 14
 
-  # Каждый мердж в master становится релизом, если сборка, тесты и пробный запуск прошли.
+  # Linux собираем на Ubuntu 24.04: старее не выйдет, готовому Dawn нужна glibc 2.38.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BAMBOUI_PREFIX: ${{ github.workspace }}/out/bamboui-linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Библиотеки системы
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build pkg-config patchelf \
+            libicu-dev libfreetype-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxkbcommon-dev libgl1-mesa-dev \
+            libvulkan1 mesa-vulkan-drivers xvfb imagemagick
+
+      - name: Кэш BambouI
+        id: bamboui
+        uses: actions/cache/restore@v4
+        with:
+          path: out/bamboui-linux
+          key: bamboui-linux-${{ hashFiles('third_party/bamboui/**', 'tools/build-bamboui.sh') }}
+
+      - name: BambouI
+        if: steps.bamboui.outputs.cache-hit != 'true'
+        run: tools/build-bamboui.sh "$BAMBOUI_PREFIX"
+
+      - if: steps.bamboui.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/bamboui-linux
+          key: ${{ steps.bamboui.outputs.cache-primary-key }}
+
+      - name: DiskCity
+        run: |
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$BAMBOUI_PREFIX"
+          cmake --build out/build
+          ctest --test-dir out/build --output-on-failure
+
+      - name: Упаковка
+        run: tools/package.sh out/build "$BAMBOUI_PREFIX" out/package
+
+      # Архив tar.gz: zip-артефакт GitHub теряет право на запуск.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiskCity-linux-x64
+          path: out/package/DiskCity-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Пробный запуск
+        run: tools/smoke.sh out/package/DiskCity-linux-x64.tar.gz out/smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: out/smoke
+          retention-days: 14
+
+  # Каждый мердж в master становится релизом сразу для Windows и Linux, если на
+  # обеих системах прошли сборка, тесты и пробный запуск.
   release:
-    needs: windows
+    needs: [windows, linux]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -161,6 +223,11 @@ jobs:
           name: DiskCity-windows-x64
           path: out/package
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiskCity-linux-x64
+          path: out/linux
+
       # Версия: первые два числа из CMakeLists.txt, третье - номер сборки.
       - name: Релиз
         run: |
@@ -169,8 +236,10 @@ jobs:
           tag="v$base.$GITHUB_RUN_NUMBER"
           zip="$PWD/out/DiskCity-windows-x64.zip"
           (cd out/package && zip -qr "$zip" DiskCity)
+          tar="$PWD/out/linux/DiskCity-linux-x64.tar.gz"
+          test -s "$tar"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$zip" --clobber
+            gh release upload "$tag" "$zip" "$tar" --clobber
           else
-            gh release create "$tag" "$zip" --target "$GITHUB_SHA" --title "DiskCity ${tag#v}" --generate-notes
+            gh release create "$tag" "$zip" "$tar" --target "$GITHUB_SHA" --title "DiskCity ${tag#v}" --generate-notes
           fi

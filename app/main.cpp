@@ -435,7 +435,7 @@ struct View {
                 refresh();
             }
             if (auto r = move_later.take(); r && removal) finish_removal(*r);
-            if (auto ok = shell_later.take(); ok && !*ok) tell("Проводник не открылся.");
+            if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть папку.");
             if (auto d = drives_later.take()) {
                 drives = std::move(*d);
                 refresh();
@@ -776,6 +776,8 @@ struct View {
         const bool choosing = folder_later.pending();
         row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", choosing ? Look::Quiet : Look::Main, [this] {
             if (folder_later.pending()) return;
+            message = dc::platform::no_folder_dialog();
+            if (!message.empty()) return refresh();
             folder_later = dc::Later<std::u16string>::run(dc::platform::choose_folder);
             poll();
             refresh();
@@ -1036,7 +1038,7 @@ struct View {
         if (selected_box != dc::kNoBox)
             r.child(button("Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
         if (!city->disk->demo)
-            r.child(button("Показать в проводнике", Look::Quiet, [this] { show_in_folder(selected.node); }));
+            r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(selected.node); }));
         if (!folder && can_remove()) r.child(button("В корзину", Look::Danger, [this] { ask_removal(); }));
         c.child(r);
         return c;
@@ -1103,7 +1105,7 @@ struct View {
             paragraph(removal->why, kWarn);
             r.child(button("Понятно (Esc)", Look::Main, [this] { close_removal(); }));
             if (!city->disk->demo)
-                r.child(button("Показать в проводнике", Look::Quiet, [this] { show_in_folder(removal->node); }));
+                r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(removal->node); }));
             break;
         }
         c.child(r);
@@ -1245,7 +1247,7 @@ int main(int argc, char** argv) {
     if (code != 0) {
         dc::platform::show_error(
             "Не удалось открыть окно или подключиться к видеокарте.\n"
-            "Подробности в файле %LOCALAPPDATA%\\DiskCity\\log.txt");
+            "Подробности в журнале: " + dc::platform::log_place());
         return code;
     }
     return view.exit_code;

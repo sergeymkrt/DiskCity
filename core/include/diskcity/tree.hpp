@@ -81,6 +81,7 @@ private:
 
     std::vector<Node> nodes_;
     std::vector<char16_t> names_;
+    char16_t separator_ = u'\\'; // «/», если корень это путь Linux
 };
 
 } // namespace diskcity

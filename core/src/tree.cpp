@@ -6,6 +6,7 @@
 namespace diskcity {
 
 Tree::Tree(std::u16string_view root_path) {
+    if (root_path.starts_with(u'/')) separator_ = u'/';
     Node root;
     root.name_offset = store_name(root_path);
     root.name_length = std::uint16_t(root_path.size());
@@ -94,7 +95,7 @@ std::u16string Tree::path(NodeId id) const {
     std::u16string out;
     out.reserve(length);
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        if (!out.empty() && out.back() != u'\\') out += u'\\';
+        if (!out.empty() && out.back() != separator_) out += separator_;
         out += name(*it);
     }
     return out;

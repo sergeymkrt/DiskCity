@@ -217,6 +217,7 @@ int main() {
     check(human(1536) == "1,5 КБ" && human(7) == "7 Б", "sizes use a decimal comma");
     check(wrapped_path(u"C:\\one\\two", 40) == "C:\\one\\two", "short path stays on one line");
     check(wrapped_path(u"C:\\one\\two", 8) == "C:\\one\\\ntwo", "path breaks after a slash");
+    check(wrapped_path(u"/one/two", 6) == "/one/\ntwo", "Linux path breaks after a slash too");
     check(wrapped_path(u"abcdefgh", 3) == "abc\ndef\ngh", "long name breaks anywhere");
     check(wrapped_path(u"ab\xd83d\xde00z", 3) == "ab\n\xf0\x9f\x98\x80z", "emoji is not torn apart");
     check(wrapped_path(std::u16string(5000, u'x'), 50).size() < 420, "endless path is shortened");

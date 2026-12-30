@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(DiskCity VERSION 0.0.1 LANGUAGES CXX)
 
-# BambouI собирается отдельно (tools/build-bamboui.ps1) и подключается готовым.
+# BambouI собирается отдельно (tools/build-bamboui.ps1 или .sh) и подключается готовым.
 set(BAMBOUI_DIR "" CACHE PATH "Папка установленного BambouI: include, lib, bin")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -30,6 +30,8 @@ target_link_libraries(diskcity_core PUBLIC Threads::Threads)
 if(WIN32)
     target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp core/src/windows_trash.cpp)
     target_link_libraries(diskcity_core PUBLIC shell32 ole32 uuid advapi32)
+else()
+    target_sources(diskcity_core PRIVATE core/src/linux_fs.cpp)
 endif()
 
 # view: камера, выбор мышью, упрощение вдали. Математика без окна и видеокарты.
@@ -60,6 +62,10 @@ if(WIN32)
     # Проверочная программа этапа 1.
     add_executable(DiskCityScan scan_tool/main.cpp scan_tool/plan.cpp app/DiskCity.manifest)
     target_link_libraries(DiskCityScan PRIVATE diskcity_core shell32 ole32)
+else()
+    add_executable(linux_test tests/linux_test.cpp)
+    target_link_libraries(linux_test PRIVATE diskcity_core)
+    add_test(NAME linux COMMAND linux_test)
 endif()
 
 option(DISKCITY_CORE_ONLY "Собрать только core и его тесты" OFF)
@@ -82,13 +88,17 @@ target_include_directories(diskcity_scene PUBLIC scene/include PRIVATE "${BAMBOU
 target_compile_definitions(diskcity_scene PRIVATE DISKCITY_SCENE_BUILD)
 target_link_libraries(diskcity_scene PRIVATE diskcity_view)
 
-add_executable(DiskCity WIN32 app/main.cpp app/demo.cpp app/loader.cpp app/platform.cpp)
+add_executable(DiskCity WIN32 app/main.cpp app/demo.cpp app/loader.cpp)
 target_link_libraries(DiskCity PRIVATE diskcity_scene diskcity_view bamboui)
 if(WIN32)
-    target_sources(DiskCity PRIVATE app/DiskCity.manifest)
+    target_sources(DiskCity PRIVATE app/platform_windows.cpp app/DiskCity.manifest)
     target_link_libraries(DiskCity PRIVATE user32 shell32 ole32)
 else()
+    target_sources(DiskCity PRIVATE app/platform_linux.cpp)
     target_link_libraries(DiskCity PRIVATE X11)
+    # Все библиотеки лежат в папке lib рядом с программой.
+    set_target_properties(DiskCity PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+    install(TARGETS DiskCity diskcity_scene RUNTIME DESTINATION . LIBRARY DESTINATION lib)
 endif()
 if(MSVC)
     target_link_options(DiskCity PRIVATE /ENTRY:mainCRTStartup)
