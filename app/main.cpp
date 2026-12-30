@@ -37,8 +37,11 @@ namespace {
 constexpr int kRight = 1, kMiddle = 2;           // номера кнопок GLFW
 constexpr int kEscape = 256, kTab = 258, kBackspace = 259, kDelete = 261, kHome = 268, kF1 = 290, kF5 = 294; // клавиши GLFW
 constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
+constexpr int kUp = 265, kDown = 264, kLeftKey = 263, kRightKey = 262, kExtraBack = 3, kExtraForward = 4;
+constexpr std::size_t kLabels = 16, kLabelled = 600; // сколько названий видно и из скольких районов выбираем
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
 constexpr float kPoll = 0.1f, kPollSoon = 0.02f; // как часто спрашивать фоновые потоки
+constexpr float kRowStep = 49;                   // высота строки списка с промежутком
 constexpr float kGrowSeconds = 1.7f, kFallSeconds = 2; // город вырастает, здание рушится
 constexpr float kUpdateEvery = 6 * 3600;         // как часто искать обновление, пока окно открыто
 constexpr std::size_t kFoundRows = 60;           // столько строк показывает поиск
@@ -143,7 +146,41 @@ struct View {
     // Что из панелей спрятано
     bool panels = true, list_open = true, help = false;
 
+    // Где уже были: кнопки «назад» и «вперёд»
+    std::vector<dc::NodeId> back_to, forward_to;
+    bool travelling = false; // идём по истории, а не новым путём
+
+    // Названия над районами
+    struct Tag {
+        std::uint32_t district = 0;
+        Rect at;          // где название в окне сейчас; пустое, если не показано
+        std::string text;
+        float wide = 0;
+    };
+    struct Name {         // район, который может получить название
+        std::uint32_t district = 0;
+        float top = 0;
+        std::string text; // готовится при первом показе
+        float wide = 0;
+    };
+    std::vector<Name> names;
+    std::vector<Tag> tags;
+    bool labels = true;
+
+    // Меню по правой кнопке
+    struct Menu {
+        float x = 0, y = 0;
+    };
+    std::optional<Menu> menu;
+    float right_x = 0, right_y = 0;
+    bool right_moved = false;
+
+    // Подсказка у кнопки-значка
+    std::string hint;
+    float hint_x = 0, hint_y = 0;
+
     // Поиск
+    std::size_t picked = 0; // строка, на которую поведёт Enter
     std::string query;
     int query_field = 0; // новый номер даёт пустое поле
     dc::Found found;
@@ -183,7 +220,7 @@ struct View {
     dc::Later<dc::platform::ReadyUpdate> download_later;
 
     // Поверх окна открыт вопрос или настройки: город и клавиши не отвечают.
-    bool modal() const { return removal.has_value() || cleaning.has_value() || settings_open; }
+    bool modal() const { return removal.has_value() || cleaning.has_value() || settings_open || menu.has_value(); }
 
     // Камера и мышь
     dc::Camera camera, goal, home;
@@ -281,6 +318,10 @@ struct View {
         copies_later = {}; // в новом дереве другие номера файлов
         copies.reset();
         type_open = -1;
+        back_to.clear();
+        forward_to.clear();
+        travelling = false;
+        menu.reset();
         clear_search();
         show_town();
         // Город открывается коротким снижением.
@@ -313,6 +354,7 @@ struct View {
         home.max_distance = 2.6f * home.distance;
         home.bound = 700;
         hovered = dc::kNoBox;
+        list_names();
         select({});
     }
 
@@ -338,6 +380,20 @@ struct View {
         refresh();
     }
 
+    // Шаг по истории. Папки, которые с тех пор опустели, пропускаем.
+    void travel(std::vector<dc::NodeId>& from, std::vector<dc::NodeId>& to) {
+        if (town_later.pending()) return;
+        while (!from.empty() && (tree()[from.back()].size == 0 || from.back() == city->town.root)) from.pop_back();
+        if (from.empty()) return refresh();
+        const dc::NodeId folder = from.back();
+        from.pop_back();
+        to.push_back(city->town.root);
+        travelling = true;
+        enter(folder);
+    }
+    void go_back() { travel(back_to, forward_to); }
+    void go_forward() { travel(forward_to, back_to); }
+
     void go_up() {
         if (city->town.root != tree().root()) enter(tree()[city->town.root].parent);
     }
@@ -348,6 +404,10 @@ struct View {
         const dc::Camera before = camera;
         show_town();
         const dc::NodeId now = city->town.root;
+        if (now != old.root && !std::exchange(travelling, false)) {
+            back_to.push_back(old.root);
+            forward_to.clear();
+        }
         if (now != old.root) falling = false; // обломки остались в прежнем городе
         // Камера продолжает смотреть туда же: район раздвигается до целого города
         // или, наоборот, снова становится районом.
@@ -403,6 +463,7 @@ struct View {
 
     void search(const std::string& text) {
         query = text;
+        picked = 0;
         enter_pressed = false;
         if (stop_search) *stop_search = true;
         ui->set_scroll_offset("list", 0);
@@ -429,7 +490,18 @@ struct View {
     void go_to_first() {
         if (!enter_pressed || found_later.pending()) return;
         enter_pressed = false;
-        if (found_for == query && !found.best.empty()) go_to(found.best[0]);
+        if (found_for == query && !found.best.empty()) go_to(found.best[std::min(picked, found.best.size() - 1)]);
+    }
+
+    void pick_row(int step) {
+        if (found.best.empty()) return;
+        const auto last = std::ptrdiff_t(found.best.size()) - 1;
+        picked = std::size_t(std::clamp<std::ptrdiff_t>(std::ptrdiff_t(picked) + step, 0, last));
+        // Строка остаётся на виду.
+        const float from = float(picked) * kRowStep, seen = list_height() - kRowStep, now = ui->scroll_offset("list");
+        if (from < now) ui->set_scroll_offset("list", from);
+        else if (from > now + seen) ui->set_scroll_offset("list", from - seen);
+        refresh();
     }
 
     // ---- Списки справа ----
@@ -841,6 +913,7 @@ struct View {
     }
 
     void open_settings() {
+        hint.clear();
         settings_open = true;
         set_hovered(dc::kNoBox);
         refresh();
@@ -873,10 +946,208 @@ struct View {
         if (std::exchange(hovered, box) != box) mark();
     }
 
+    // ---- Названия районов ----
+
+    // Крупные районы, которым вообще может понадобиться название.
+    void list_names() {
+        names.clear();
+        tags.clear();
+        const dc::CityModel& m = model();
+        const auto side = [&](std::uint32_t d) {
+            const dc::District& k = m.city.districts[d];
+            return (k.x1 - k.x0) * (k.z1 - k.z0);
+        };
+        for (const dc::Cluster& c : m.clusters)
+            if (const auto d = m.district_of(c.first_box); d != dc::CityModel::kNone && d != 0) names.push_back({d, c.top, {}, 0});
+        const std::size_t keep = std::min(names.size(), kLabelled);
+        std::partial_sort(names.begin(), names.begin() + std::ptrdiff_t(keep), names.end(),
+                          [&](const Name& a, const Name& b) { return side(a.district) > side(b.district); });
+        names.resize(keep);
+        // Сначала внешние районы, внутри одного уровня большие.
+        std::stable_sort(names.begin(), names.end(), [&](const Name& a, const Name& b) {
+            return m.city.districts[a.district].level < m.city.districts[b.district].level;
+        });
+    }
+
+    // Раскладывает названия для нынешней камеры. Издали видны внешние районы,
+    // вблизи вместо них подписаны внутренние.
+    void place_tags() {
+        tags.clear();
+        if (!labels || !city || screen != Screen::City || growing) return;
+        const auto view = camera.view_projection(area.w / area.h);
+        const auto put = [&](float x, float y, float z, float& sx, float& sy) {
+            const float* m = view.m;
+            const float w = m[3] * x + m[7] * y + m[11] * z + m[15];
+            if (w <= camera.distance * 0.02f) return false; // за спиной
+            sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) * 0.5f * area.w;
+            sy = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * 0.5f * area.h;
+            return true;
+        };
+        // Панели, под которые названия не заходят.
+        std::vector<Rect> cards;
+        for (const char* name : {"card0", "card1", "card2", "card3"})
+            if (const Element e = ui->find(name); e.valid() && e.rect().w > 0) cards.push_back(e.rect());
+        for (Name& n : names) {
+            if (tags.size() == kLabels) break;
+            const dc::District& d = model().city.districts[n.district];
+            if (tree()[d.node].size == 0) continue;
+            const float cx = (d.x0 + d.x1) / 2, cz = (d.z0 + d.z1) / 2;
+            float x, y, left = 1e9f, right = -1e9f;
+            bool seen = put(cx, n.top, cz, x, y);
+            for (int i = 0; seen && i < 4; ++i) {
+                float px_, py_;
+                seen = put(i & 1 ? d.x1 : d.x0, 0, i & 2 ? d.z1 : d.z0, px_, py_);
+                left = std::min(left, px_), right = std::max(right, px_);
+            }
+            // Слишком мелкий район не подписать, а внутри слишком крупного мы уже находимся.
+            if (!seen || right - left < 90 || right - left > area.w * 0.75f) continue;
+            if (n.text.empty()) {
+                n.text = short_name(dc::utf8(tree().name(d.node)), 13, 150) + "  " + dc::human(tree()[d.node].size);
+                n.wide = txt::api::measure(n.text, 12.5f, 0, "Inter", FontWeight::SemiBold).width + 22;
+            }
+            const Rect at{std::round(x - n.wide / 2), std::round(y - 30), n.wide, 24};
+            if (at.x < 4 || at.y < 4 || at.x + at.w > area.w - 4 || at.y + at.h > area.h - 4) continue;
+            const bool covered = std::any_of(cards.begin(), cards.end(), [&](const Rect& c) {
+                return at.x < c.x + c.w + 4 && c.x < at.x + at.w + 4 && at.y < c.y + c.h + 4 && c.y < at.y + at.h + 4;
+            });
+            if (covered) continue;
+            const bool busy = std::any_of(tags.begin(), tags.end(), [&](const Tag& t) {
+                return at.x < t.at.x + t.at.w + 6 && t.at.x < at.x + at.w + 6 && at.y < t.at.y + t.at.h + 4 && t.at.y < at.y + at.h + 4;
+            });
+            if (!busy) tags.push_back({n.district, at, n.text, n.wide});
+        }
+    }
+
+    void toggle_labels() {
+        labels = !labels;
+        tags.clear();
+        hint.clear();
+        refresh();
+    }
+
+    // Название под курсором работает как сам район.
+    std::uint32_t box_at(float x, float y) const {
+        for (const Tag& t : tags)
+            if (x >= t.at.x && x < t.at.x + t.at.w && y >= t.at.y && y < t.at.y + t.at.h) return model().district_box[t.district];
+        const auto h = hit_at(x, y);
+        return h ? h->box : dc::kNoBox;
+    }
+
+    // Надписи двигаются вместе с городом в каждом кадре, без перестройки панелей.
+    void move_tags() {
+        place_tags();
+        for (std::size_t i = 0; i < kLabels; ++i) {
+            Element e = ui->find("tag" + std::to_string(i));
+            if (!e.valid()) return;
+            if (i < tags.size()) e.text_value(tags[i].text).set_bounds(tags[i].at);
+            e.opacity(i < tags.size() ? 1.0f : 0.0f);
+        }
+    }
+
+    void add_tags(Element& root) {
+        for (std::size_t i = 0; i < kLabels; ++i) {
+            Element e = strong("", 12.5f, kBright);
+            e.key("tag" + std::to_string(i)).absolute().top(0).left(0).w(px(120)).h(px(24)).px(10).py(3).rounded(12);
+            e.bg(rgba(kGlass, 205)).border(1, rgba(kCyan, 90)).text_wrap(TextWrap::NoWrap).text_align(TextAlign::Center);
+            e.ignore_pointer().opacity(0);
+            root.child(e);
+        }
+    }
+
+    // ---- Меню ----
+
+    void open_menu(Target t) {
+        if (!t || modal()) return;
+        const auto at = ui->pointer_position();
+        select(t);
+        menu = Menu{at.x, at.y};
+        hint.clear();
+        set_hovered(dc::kNoBox);
+        refresh();
+    }
+    void close_menu() {
+        menu.reset();
+        refresh();
+    }
+
+    void copy_path() {
+        ui->set_clipboard_text(dc::utf8(tree().path(selected.node)));
+        tell("Путь скопирован.");
+    }
+
+    Element menu_layer() {
+        const dc::Node& n = tree()[selected.node];
+        const bool folder = selected.group || n.directory;
+        const std::string name = facts(selected).title;
+        std::vector<Element> rows;
+        const auto add = [&](const char* svg, const char* text, const char* key, std::uint32_t color, auto action) {
+            Element r = strip(10);
+            r.w(px(264)).h(px(34)).px(10).rounded(9).cursor(Cursor::Hand);
+            on_hover(r, [](Style& s) { s.bg = rgba(0xA9B8FF, 48); });
+            r.on_click([this, action] {
+                menu.reset();
+                action();
+                refresh();
+            });
+            r.child(icon(svg, 16, color)).child(label(text, 14, color == kCyan ? kBright : color)).child(spacer());
+            if (*key) r.child(label(key, 12, kDim));
+            rows.push_back(r);
+        };
+        if (folder && selected.node != city->town.root)
+            add(icons::kEnter, "Войти в папку", "", kCyan, [this] { enter(selected.node); });
+        if (!folder && n.parent != city->town.root)
+            add(icons::kEnter, "Войти в папку файла", "", kCyan, [this] { enter(tree()[selected.node].parent, selected.node); });
+        if (selected_box != dc::kNoBox) add(icons::kFly, "Подлететь", "", kCyan, [this] { fly_to(selected_box); });
+        if (!city->disk->demo)
+            add(icons::kExplorer, dc::platform::show_in_folder_label(), "", kCyan, [this] { show_in_folder(selected.node); });
+        add(icons::kCopy, "Скопировать путь", "", kCyan, [this] { copy_path(); });
+        if (!folder && can_remove()) add(icons::kTrash, "В корзину…", "Delete", 0xFF8FAE, [this] { ask_removal(); });
+
+        Element c = card(), top = strong(short_name(name, 13, 240), 13, kDim);
+        const float high = 44 + 36 * float(rows.size());
+        c.absolute().gap(2).px(8).py(8).rounded(14).shadow(30, 10, rgba(0x000000, 150));
+        c.left(std::clamp(menu->x + 2, 8.0f, std::max(8.0f, area.w - 290))).top(std::clamp(menu->y + 2, 8.0f, std::max(8.0f, area.h - high - 12)));
+        c.child(top.px(10).py(4));
+        for (Element& r : rows) c.child(r);
+        Element layer = div(); // щелчок мимо меню закрывает его
+        layer.absolute().top(0).left(0).size_full().index(2).ignore_drag().cursor(Cursor::Arrow);
+        layer.on_click([this] { close_menu(); }).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
+        layer.on_pointer_button([this](int button, int action, int, float, float) {
+            if (button == kRight && action != 0) close_menu();
+            return true;
+        });
+        return layer.child(c);
+    }
+
+    // Подсказка для кнопки, на которой только значок.
+    Element hinted(Element&& e, const char* text) {
+        e.on_hover_enter([this, text] {
+            const auto at = ui->pointer_position();
+            hint = text;
+            hint_x = at.x;
+            hint_y = at.y;
+            refresh();
+        });
+        e.on_hover_leave([this, text] {
+            if (hint != text) return;
+            hint.clear();
+            refresh();
+        });
+        return std::move(e);
+    }
+    Element hint_card() {
+        Element c = card();
+        c.absolute().px(10).py(6).rounded(9).ignore_pointer().index(3);
+        if (hint_x > area.w - 260) c.right(area.w - hint_x - 14);
+        else c.left(hint_x - 10);
+        if (hint_y > area.h - 70) c.bottom(area.h - hint_y + 22);
+        else c.top(hint_y + 26);
+        return c.child(label(hint, 12.5f, kBright));
+    }
+
     void update_hover() {
         const bool look = mouse_inside && !modal() && !panning && !rotating && !flight.active();
-        const auto h = look ? hit_at(mouse_x, mouse_y) : std::nullopt;
-        set_hovered(h ? h->box : dc::kNoBox);
+        set_hovered(look ? box_at(mouse_x, mouse_y) : dc::kNoBox);
     }
 
     void click(float x, float y) {
@@ -890,8 +1161,8 @@ struct View {
             const bool folder = selected.group || tree()[selected.node].directory;
             return folder ? enter(selected.node) : fly_to(selected_box);
         }
-        const auto h = hit_at(x, y);
-        select(h ? target_of(h->box) : Target{});
+        const auto box = box_at(x, y);
+        select(box != dc::kNoBox ? target_of(box) : Target{});
     }
 
     Target target_of(std::uint32_t box) const {
@@ -1080,6 +1351,8 @@ struct View {
 
     void pointer(float x, float y) {
         if (rotating && dc::platform::secondary_button_down()) {
+            if (!right_moved && std::hypot(x - right_x, y - right_y) <= kClickSlop) return; // может, это щелчок для меню
+            right_moved = true;
             goal.rotate(x - mouse_x, y - mouse_y);
             wake();
         } else if (pressed) {
@@ -1137,8 +1410,20 @@ struct View {
             if (!pressed) update_hover();
         });
         e.on_pointer_button([this](int button, int action, int, float x, float y) {
+            if (button == kExtraBack || button == kExtraForward) {
+                if (action != 0) button == kExtraBack ? go_back() : go_forward();
+                return true;
+            }
             if (button != kRight && button != kMiddle) return false;
+            if (action == 0 && button == kRight && !right_moved && !modal()) {
+                rotating = false;
+                if (const auto box = box_at(x, y); box != dc::kNoBox) open_menu(target_of(box));
+                return true;
+            }
             rotating = action != 0;
+            right_moved = button == kMiddle;
+            right_x = x;
+            right_y = y;
             take_control();
             mouse_x = x;
             mouse_y = y;
@@ -1342,7 +1627,7 @@ struct View {
         const dc::ScanProgress& scan = city->disk->scan;
         const bool inside = city->town.root != tree().root();
         Element c = card();
-        c.absolute().top(16).left(16).max_w(px(580)).gap(12);
+        c.key("card0").absolute().top(16).left(16).max_w(px(580)).gap(12);
         Element top = strip(12), words = div(), sums = strip(10);
         if (logo.valid()) top.child(picture(48));
         sums.px(6).child(title(dc::human(root.size), 18)).child(label(dc::files_count(root.file_count), 13, kDim));
@@ -1355,11 +1640,22 @@ struct View {
             left_out += (left_out.empty() ? "Только в облаке: " : "  ·  только в облаке: ") + dc::files_count(n);
         if (!left_out.empty()) c.child(label(left_out, 12, kDim));
         Element r = strip();
-        if (inside) r.child(button(icons::kUp, "Вверх", Look::Quiet, [this] { go_up(); }));
-        r.child(button(icons::kOverview, "Общий вид", Look::Quiet, [this] { fly(home); }));
+        const auto step = [&](const char* svg, const char* what, bool on, auto action) {
+            Element b = button(svg, "", Look::Quiet, action);
+            if (!on) {
+                b.opacity(0.35f).cursor(Cursor::Arrow);
+                on_hover(b, [](Style& s) { s.bg = rgba(0xA9B8FF, 26); });
+            }
+            r.child(hinted(std::move(b), what));
+        };
+        step(icons::kBack, "Назад (Alt + ←)", !back_to.empty(), [this] { go_back(); });
+        step(icons::kForward, "Вперёд (Alt + →)", !forward_to.empty(), [this] { go_forward(); });
+        step(icons::kUp, "На папку выше (Backspace)", inside, [this] { go_up(); });
+        step(icons::kOverview, "Общий вид (Home)", true, [this] { fly(home); });
+        step(icons::kTag, labels ? "Убрать названия папок (L)" : "Показать названия папок (L)", true, [this] { toggle_labels(); });
         r.child(button(icons::kRefresh, "Обновить", Look::Quiet, [this] { rescan(); }));
         r.child(button(icons::kDrive, "Другая папка", Look::Quiet, [this] { show_start(); }));
-        r.child(button(icons::kSettings, "", Look::Quiet, [this] { open_settings(); }));
+        step(icons::kSettings, "Настройки", true, [this] { open_settings(); });
         c.child(r);
         return c;
     }
@@ -1383,6 +1679,11 @@ struct View {
         if (selected == Target{id, false}) r.bg(rgba(kCyan, 40)).border(1, rgba(kCyan, 120));
         else on_hover(r, [](Style& s) { s.bg = rgba(0xA9B8FF, 34); });
         r.on_click([this, id] { go_to(id); });
+        r.on_pointer_button([this, id](int button, int action, int, float, float) {
+            if (button != kRight) return false;
+            if (action == 0) open_menu({id, false});
+            return true;
+        });
         Element names = div();
         const float text = width - 16 - 28 - 70 - 20;
         names.flex_col().gap(1).w(px(text));
@@ -1399,10 +1700,12 @@ struct View {
         return r;
     }
 
+    float list_height() const { return std::max(120.0f, area.h - (help ? 684 : 272)); }
+
     Element search_card() {
         constexpr float kInner = 360;
         Element c = card();
-        c.absolute().top(16).right(16).px(14).py(14);
+        c.key("card1").absolute().top(16).right(16).px(14).py(14);
         field::InputProps p;
         p.name = field_name();
         p.value = query;
@@ -1447,18 +1750,18 @@ struct View {
             if (open && tab == Tab::Types && type_open >= 0)
                 side.child(small_button(icons::kBack, [this] { show_tab(Tab::Types); }));
             else
-                side.child(small_button(open ? icons::kChevronUp : icons::kChevronDown, [this] { toggle(list_open); }));
+                side.child(hinted(small_button(open ? icons::kChevronUp : icons::kChevronDown, [this] { hint.clear(), toggle(list_open); }), open ? "Свернуть список" : "Показать список"));
             head.child(side);
         }
         c.child(head);
         if (!open) return c;
         Element list = div();
         list.flex_col().gap(2).w(px(kInner));
-        list.max_h(px(std::max(120.0f, area.h - (help ? 632 : 272))));
+        list.max_h(px(list_height()));
         list.scroll_enabled(true).scroll_key("list");
         list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         const float row = kInner - 10;
-        if (!query.empty()) add_items(list, found.best, row);
+        if (!query.empty()) add_items(list, found.best, row, false, int(picked));
         else if (tab == Tab::Big) add_items(list, city->town.largest, row);
         else if (tab == Tab::Old) add_old(list, row);
         else if (tab == Tab::Junk) add_junk(list, row);
@@ -1516,9 +1819,13 @@ struct View {
         return dc::utf8(w);
     }
 
-    void add_items(Element& list, const std::vector<dc::NodeId>& items, float width, bool dates = false) {
-        for (const dc::NodeId id : items)
-            if (!tree()[id].removed) list.child(item_row(id, width, true, dates));
+    void add_items(Element& list, const std::vector<dc::NodeId>& items, float width, bool dates = false, int marked = -1) {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (tree()[items[i]].removed) continue;
+            Element row = item_row(items[i], width, true, dates);
+            if (int(i) == marked && ui->text_input_focused()) row.border(1, rgba(kViolet, 190)); // сюда ведёт Enter
+            list.child(row);
+        }
     }
 
     void add_text(Element& list, const std::string& s, float width, std::uint32_t color = kDim, float size = 12) {
@@ -1650,14 +1957,14 @@ struct View {
     // Когда панели спрятаны, остаётся только способ их вернуть.
     Element panels_pill() {
         Element c = card();
-        c.absolute().bottom(16).right(16).px(6).py(6);
+        c.key("card2").absolute().bottom(16).right(16).px(6).py(6);
         c.child(button(icons::kEye, "Показать панели (Tab)", Look::Quiet, [this] { toggle(panels); }));
         return c;
     }
 
     Element legend() {
         Element c = card();
-        c.absolute().bottom(16).right(16).gap(8).px(16).py(10);
+        c.key("card2").absolute().bottom(16).right(16).gap(8).px(16).py(10);
         Element types = strip(14);
         // В узком окне цвета не помещаются рядом с карточкой файла.
         const bool colors = help || !selected || area.w > 1100;
@@ -1675,11 +1982,13 @@ struct View {
                 {{"Щелчок"}, "выбрать здание или район"},
                 {{"Двойной щелчок"}, "войти в папку, подлететь к файлу"},
                 {{"Левая кнопка"}, "тянуть город"},
-                {{"Правая кнопка"}, "вращать"},
+                {{"Правая кнопка"}, "вращать, а щелчок открывает меню"},
                 {{"Колесо"}, "ближе и дальше"},
                 {{"W", "A", "S", "D", "Q", "E"}, "движение и поворот, с Shift быстрее"},
                 {{"Home"}, "общий вид"},
                 {{"Backspace"}, "на папку выше"},
+                {{"Alt", "←", "→"}, "назад и вперёд по папкам"},
+                {{"L"}, "названия папок над городом"},
                 {{"Tab"}, "спрятать или вернуть панели"},
             };
             c.child(strong("Управление", 15, kBright));
@@ -1731,7 +2040,7 @@ struct View {
         const Facts f = facts(target_of(hovered));
         Element c = card();
         c.absolute().gap(3).px(13).py(9).rounded(12).max_w(px(420));
-        c.ignore_pointer().index(1); // свой слой: иначе буквы панелей видны поверх подсказки
+        c.ignore_pointer().index(2); // свой слой: иначе буквы панелей видны поверх подсказки
         // У края окна подсказка переходит на другую сторону от курсора.
         if (mouse_x > area.w - 440) c.right(area.w - mouse_x + 14);
         else c.left(mouse_x + 16);
@@ -2001,12 +2310,16 @@ struct View {
     // Затемняет город и не пропускает к нему мышь.
     Element modal_layer(Element&& content) {
         Element layer = centered(std::move(content));
-        layer.index(1).bg(rgba(0x05060F, 165)).ignore_drag().cursor(Cursor::Arrow);
+        layer.index(2).bg(rgba(0x05060F, 165)).ignore_drag().cursor(Cursor::Arrow);
         layer.on_click([] {}).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
         return layer;
     }
 
-    bool key(int code, bool ctrl) {
+    bool key(int code, bool ctrl, bool alt) {
+        if (menu) {
+            close_menu();
+            if (code != kDelete) return true;
+        }
         if (removal) {
             if (code == kEscape) close_removal();
             return code != kEscape || removal.has_value();
@@ -2018,7 +2331,10 @@ struct View {
         if (screen != Screen::City) return false;
         if (ctrl && code == 'F') panels = true, refresh();
         if (ctrl && code == 'F') return ui->focus_edit(field_name()), true;
-        if (typing() || ctrl) return false; // Esc в поле ловит on_escape
+        if (alt && code == kLeftKey) return go_back(), true;
+        if (alt && code == kRightKey) return go_forward(), true;
+        if (typing() && !query.empty() && (code == kUp || code == kDown)) return pick_row(code == kDown ? 1 : -1), true;
+        if (ctrl || alt || (typing() && code != kF1)) return false; // Esc в поле ловит on_escape
         switch (code) {
         case kEscape:
             if (selected) select({});
@@ -2030,6 +2346,7 @@ struct View {
         case kHome: fly(home); return true;
         case kBackspace: go_up(); return true;
         case kDelete: ask_removal(); return true;
+        case 'L': toggle_labels(); return true;
         case kF5: rescan(); return true;
         default: break;
         }
@@ -2064,7 +2381,7 @@ struct View {
         if (!ui) {
             ui = &host;
             host.add_global_key_handler([this](const GlobalKeyEvent& e) {
-                return KeyResult{.handled = e.pressed() && key(e.key, e.ctrl())};
+                return KeyResult{.handled = (e.pressed() || (typing() && e.repeat())) && key(e.key, e.ctrl(), e.alt())};
             });
             dress_up();
             start_updates();
@@ -2094,7 +2411,9 @@ struct View {
         // прямоугольник подписи, и сдвиг города в том же кадре теряется.
         host.set_paint_update([this] {
             if (Element e = ui->find("status"); e.valid()) e.text_value(status);
+            move_tags();
         });
+        if (screen == Screen::City && labels && !cleaning && !settings_open) add_tags(root);
         if (cleaning && screen == Screen::City) {
             root.child(modal_layer(cleaning_card()));
             return root;
@@ -2107,16 +2426,22 @@ struct View {
         if (screen == Screen::Start) root.child(start_page(start_card()));
         if (screen == Screen::Loading) root.child(start_page(loading_card()));
         if (screen == Screen::City) {
-            if (panels) root.child(summary_card()).child(search_card()).child(legend());
-            else root.child(panels_pill());
+            if (panels) {
+                root.child(summary_card().index(1));
+                if (!help || area.h >= 800) root.child(search_card().index(1)); // в низком окне справка занимает его место
+                root.child(legend().index(1));
+            }
+            else root.child(panels_pill().index(1));
             Element corner = div(); // сообщение, под ним карточка
-            corner.absolute().bottom(16).left(16).flex_col().gap(10);
+            corner.key("card3").absolute().bottom(16).left(16).flex_col().gap(10).index(1);
             if (just_updated || update_waiting()) corner.child(update_card());
             if (!notice.empty()) corner.child(notice_card());
             if (selected && panels) corner.child(selection_card());
             root.child(corner);
             if (hovered != dc::kNoBox && !modal()) root.child(tooltip());
             if (removal) root.child(modal_layer(removal_card()));
+            if (menu && selected) root.child(menu_layer());
+            if (!hint.empty() && !modal()) root.child(hint_card());
         } else if (just_updated || update_waiting()) {
             Element corner = div();
             corner.absolute().bottom(16).left(16).child(update_card());

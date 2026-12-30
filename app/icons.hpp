@@ -40,6 +40,9 @@ inline constexpr const char* kBuildings = DISKCITY_ICON(R"(<path d="M10 12h4" />
 inline constexpr const char* kNetwork = DISKCITY_ICON(R"(<rect x="16" y="16" width="6" height="6" rx="1" /><rect x="2" y="16" width="6" height="6" rx="1" /><rect x="9" y="2" width="6" height="6" rx="1" /><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" /><path d="M12 12V8" />)");
 inline constexpr const char* kGlobe = DISKCITY_ICON(R"(<circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" />)");
 inline constexpr const char* kInfo = DISKCITY_ICON(R"(<circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" />)");
+inline constexpr const char* kForward = DISKCITY_ICON(R"(<path d="M5 12h14" /><path d="m12 5 7 7-7 7" />)");
+inline constexpr const char* kCopy = DISKCITY_ICON(R"(<rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />)");
+inline constexpr const char* kTag = DISKCITY_ICON(R"(<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" /><circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />)");
 
 #undef DISKCITY_ICON
 
