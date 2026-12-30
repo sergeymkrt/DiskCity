@@ -61,6 +61,24 @@ std::uint32_t CityModel::district_of(std::uint32_t box) const {
     return box < owner_.size() && (owner_[box] & kDistrictBit) ? owner_[box] & ~kDistrictBit : kNone;
 }
 
+std::uint32_t CityModel::spot(NodeId node, bool group) const {
+    const auto it = std::lower_bound(spots_.begin(), spots_.end(), std::pair(node, group),
+                                     [](const Spot& s, const auto& want) {
+                                         return std::pair(s.node, s.group) < want;
+                                     });
+    return it != spots_.end() && it->node == node && it->group == group ? it->box : kNoBox;
+}
+
+CityModel::Place CityModel::locate(const Tree& tree, NodeId node) const {
+    if (city.districts.empty() || node >= tree.size() || !tree.inside(node, city.districts[0].node)) return {};
+    if (const auto box = spot(node, false); box != kNoBox) return {box, true};
+    for (NodeId up = tree[node].parent; up != kNoNode; up = tree[up].parent) {
+        if (const auto box = spot(up, true); box != kNoBox) return {box, false};
+        if (const auto box = spot(up, false); box != kNoBox) return {box, false};
+    }
+    return {};
+}
+
 CityModel make_city_model(City source, std::int64_t now) {
     CityModel m;
     m.city = std::move(source);
@@ -163,6 +181,14 @@ CityModel make_city_model(City source, std::int64_t now) {
         s.color.b += sums[i].color.b;
     }
 
+    m.spots_.reserve(n + buildings.size());
+    for (std::uint32_t i = 0; i < n; ++i) m.spots_.push_back({districts[i].node, false, m.district_box[i]});
+    for (std::uint32_t i = 0; i < buildings.size(); ++i)
+        m.spots_.push_back({buildings[i].node, buildings[i].group, m.building_box[i]});
+    std::sort(m.spots_.begin(), m.spots_.end(), [](const auto& a, const auto& b) {
+        return std::pair(a.node, a.group) < std::pair(b.node, b.group);
+    });
+
     m.pick = PickIndex(m.boxes); // дальние блоки в поиске не участвуют
     for (std::uint32_t i = 0; i < n; ++i) {
         Cluster& c = m.clusters[i];
@@ -200,6 +226,21 @@ Camera frame_box(const Camera& now, const Box& box) {
 Camera frame_district(const Camera& now, const District& d) {
     return look_at(now, (d.x0 + d.x1) / 2, (d.z0 + d.z1) / 2,
                    1.35f * std::max(d.x1 - d.x0, d.z1 - d.z0));
+}
+
+Camera enter_district(const Camera& now, const District& d, float side) {
+    const float k = side / std::max({d.x1 - d.x0, d.z1 - d.z0, 1e-6f});
+    Camera c = now;
+    c.target = {(now.target.x - (d.x0 + d.x1) / 2) * k, 0, (now.target.z - (d.z0 + d.z1) / 2) * k};
+    c.distance = now.distance * k;
+    return c;
+}
+Camera leave_district(const Camera& now, const District& d, float side) {
+    const float k = std::max({d.x1 - d.x0, d.z1 - d.z0, 1e-6f}) / side;
+    Camera c = now;
+    c.target = {now.target.x * k + (d.x0 + d.x1) / 2, 0, now.target.z * k + (d.z0 + d.z1) / 2};
+    c.distance = now.distance * k;
+    return c;
 }
 
 } // namespace diskcity

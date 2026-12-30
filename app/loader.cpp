@@ -8,6 +8,13 @@
 
 namespace diskcity {
 
+Town build_town(const Disk& disk, NodeId root) {
+    constexpr std::size_t kLargest = 20;
+    const std::shared_lock lock(disk.guard);
+    return {root, make_city_model(build_city(disk.tree, root), std::time(nullptr)),
+            disk.tree.largest_files(kLargest, root)};
+}
+
 struct Loader::Shared {
     std::atomic<bool> cancel{false};
     std::atomic<std::uint64_t> used{0};
@@ -23,17 +30,19 @@ struct Loader::Shared {
         error = std::move(why);
     }
 
-    void build(Tree tree, const ScanProgress& p) {
+    void build(Tree tree, const ScanProgress& p, bool demo = false) {
         {
             const std::lock_guard lock(mutex);
             state = State::Building;
             progress = p;
         }
         auto ready = std::make_unique<LoadedCity>();
-        ready->tree = std::move(tree);
-        ready->scan = p;
-        ready->model = make_city_model(build_city(ready->tree, ready->tree.root()), std::time(nullptr));
-        if (ready->model.city.buildings.empty())
+        ready->disk = std::make_shared<Disk>();
+        ready->disk->tree = std::move(tree);
+        ready->disk->scan = p;
+        ready->disk->demo = demo;
+        ready->town = build_town(*ready->disk, ready->tree().root());
+        if (ready->town.model.city.buildings.empty())
             return finish(State::Failed, "Здесь нет файлов, которые занимают место.");
         const std::lock_guard lock(mutex);
         city = std::move(ready);
@@ -97,7 +106,7 @@ Loader::Loader(std::size_t demo_files) : shared_(std::make_shared<Shared>()) {
         ScanProgress p;
         p.files = tree[0].file_count;
         p.bytes = tree[0].size;
-        s.build(std::move(tree), p);
+        s.build(std::move(tree), p, true);
     });
 }
 

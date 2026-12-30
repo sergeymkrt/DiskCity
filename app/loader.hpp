@@ -8,8 +8,10 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace diskcity {
 
@@ -48,10 +50,27 @@ private:
     std::shared_ptr<Box> box_;
 };
 
-struct LoadedCity {
+// Просканированный диск. Меняется только в потоке окна, под guard; фоновые
+// потоки читают дерево тоже под guard.
+struct Disk {
     Tree tree;
-    CityModel model;
     ScanProgress scan;
+    bool demo = false; // файлы выдуманные
+    mutable std::shared_mutex guard;
+};
+
+// Город для одной папки: всего диска или района, в который вошли.
+struct Town {
+    NodeId root = 0;
+    CityModel model;
+    std::vector<NodeId> largest; // самые большие файлы внутри
+};
+Town build_town(const Disk& disk, NodeId root);
+
+struct LoadedCity {
+    std::shared_ptr<Disk> disk;
+    Town town;
+    [[nodiscard]] const Tree& tree() const { return disk->tree; }
 };
 
 class Loader {

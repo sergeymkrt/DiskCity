@@ -20,9 +20,20 @@ struct CityModel {
     [[nodiscard]] std::uint32_t building_of(std::uint32_t box) const;
     [[nodiscard]] std::uint32_t district_of(std::uint32_t box) const;
 
+    // Где в этом городе стоит файл или папка.
+    struct Place {
+        std::uint32_t box = kNoBox; // kNoBox: за пределами города
+        bool own = false;           // false: внутри здания «ещё N файлов» или большего района
+    };
+    [[nodiscard]] Place locate(const Tree& tree, NodeId node) const;
+
 private:
     friend CityModel make_city_model(City city, std::int64_t now);
     std::vector<std::uint32_t> owner_; // старший бит: район
+    // Коробки по узлу дерева: у папки их может быть две, плита и «ещё N файлов».
+    struct Spot { NodeId node; bool group; std::uint32_t box; };
+    std::vector<Spot> spots_;          // по возрастанию (node, group)
+    [[nodiscard]] std::uint32_t spot(NodeId node, bool group) const;
 };
 
 // now: текущее время в секундах с 1970 года. Свежие файлы ярче, старые тусклее.
@@ -36,5 +47,9 @@ const char* type_of_file(FileType type);   // «архив», для одног�
 // Камера, при которой объект виден целиком.
 Camera frame_box(const Camera& now, const Box& box);
 Camera frame_district(const Camera& now, const District& d);
+// Вход в район: он становится целым городом со стороной side. Камера пересчитана
+// так, чтобы вид почти не изменился. leave_district делает обратное.
+Camera enter_district(const Camera& now, const District& d, float side = 1000);
+Camera leave_district(const Camera& now, const District& d, float side = 1000);
 
 } // namespace diskcity
