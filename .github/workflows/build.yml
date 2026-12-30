@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Быстрый ответ за пару минут: сканер и раскладка собираются без BambouI.
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сборка и тесты core
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          cmake -S . -B out/core -G Ninja -DCMAKE_BUILD_TYPE=Release -DDISKCITY_CORE_ONLY=ON
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build out/core
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir out/core --verbose
+          if ($LASTEXITCODE) { exit 1 }
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 120
