@@ -9,8 +9,11 @@
 
 #include <diskcity/windows_fs.hpp>
 #include <diskcity/windows_trash.hpp>
+#include <diskcity/windows_update.hpp>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 namespace diskcity::platform {
 namespace {
@@ -20,21 +23,47 @@ std::wstring widen(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n);
     return out;
 }
+
+namespace fs = std::filesystem;
+
+// Настройки, журнал и скачанный установщик.
+fs::path data_folder() {
+    static const fs::path folder = [] {
+        PWSTR base = nullptr;
+        const bool ok = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base));
+        const fs::path out = ok ? fs::path(base) / L"DiskCity" : fs::path{};
+        CoTaskMemFree(base);
+        return out;
+    }();
+    return folder;
+}
+
+// Те же имена в installer/DiskCity.iss.
+constexpr const wchar_t* kRunningMutex = L"DiskCity.Running";
+constexpr const wchar_t* kUpdatingMutex = L"DiskCity.Updating";
+constexpr const wchar_t* kReopenFile = L"reopen";
+constexpr const wchar_t* kUninstallKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DiskCity_is1";
+
+HANDLE running = nullptr; // пока держим, установщик не трогает файлы
+
+bool mutex_exists(const wchar_t* name) {
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, name);
+    if (h) CloseHandle(h);
+    return h != nullptr;
+}
 } // namespace
 
 void init_process() {
     // У оконной программы нет консоли, поэтому сообщения BambouI и Dawn пишем
     // в локальный файл. Никуда не отправляется.
-    PWSTR base = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base))) {
+    if (const fs::path dir = data_folder(); !dir.empty()) {
         std::error_code ec;
-        const auto dir = std::filesystem::path(base) / L"DiskCity";
-        std::filesystem::create_directories(dir, ec);
+        fs::create_directories(dir, ec);
         // Не _wfreopen_s: она не даёт читать журнал, пока программа работает.
         if (FILE* f = _wfreopen((dir / L"log.txt").c_str(), L"w", stderr))
             setvbuf(f, nullptr, _IONBF, 0);
     }
-    CoTaskMemFree(base);
+    if (installed()) running = CreateMutexW(nullptr, FALSE, kRunningMutex);
     // На ноутбуке с двумя видеокартами берём быструю. Явный выбор не трогаем.
     if (!std::getenv("BAMBOO_GPU_POWER") && !std::getenv("BAMBOO_GPU_ADAPTER"))
         _putenv_s("BAMBOO_GPU_POWER", "high");
@@ -145,4 +174,79 @@ TrashResult move_to_trash(const TrashCheck& check) { return diskcity::move_to_tr
 const char* show_in_folder_label() { return "Показать в проводнике"; }
 bool show_in_folder(const std::u16string& path) { return show_in_explorer(path); }
 bool open_trash() { return open_recycle_bin(); }
+
+bool installed() {
+    // Установщик записал, куда поставил программу. Копия в другой папке портативная.
+    static const bool yes = [] {
+        wchar_t place[1024], exe[1024];
+        DWORD size = sizeof place;
+        if (RegGetValueW(HKEY_CURRENT_USER, kUninstallKey, L"InstallLocation", RRF_RT_REG_SZ, nullptr, place, &size) != ERROR_SUCCESS)
+            return false;
+        const DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+        std::error_code ec;
+        return n > 0 && n < std::size(exe) && fs::equivalent(fs::path(exe).parent_path(), fs::path(place), ec) && !ec;
+    }();
+    return yes;
+}
+
+bool being_updated() {
+    if (!installed() || !mutex_exists(kUpdatingMutex)) return false;
+    std::ofstream(data_folder() / L"update" / kReopenFile) << "1";
+    return true;
+}
+
+Settings load_settings() {
+    std::ifstream file(data_folder() / L"settings.txt", std::ios::binary);
+    return parse_settings(std::string{std::istreambuf_iterator<char>(file), {}});
+}
+void save_settings(const Settings& s) {
+    std::ofstream(data_folder() / L"settings.txt", std::ios::binary) << format_settings(s);
+}
+
+bool other_copy_open() {
+    if (running) CloseHandle(running);
+    const bool other = mutex_exists(kRunningMutex);
+    running = CreateMutexW(nullptr, FALSE, kRunningMutex);
+    return other;
+}
+
+FoundUpdate find_update() {
+    FoundUpdate f;
+    if (auto info = latest_release(DISKCITY_RELEASES, f.problem); info && newer(info->version, DISKCITY_VERSION))
+        f.info = *info;
+    if (!f.problem.empty()) std::fprintf(stderr, "update: %s\n", f.problem.c_str());
+    else std::fprintf(stderr, "update: %s\n", f.info.version.empty() ? "nothing newer" : f.info.version.c_str());
+    return f;
+}
+
+ReadyUpdate download_update(const UpdateInfo& info) {
+    ReadyUpdate r;
+    r.info = info;
+    const auto setup = download_setup(DISKCITY_RELEASES, info, data_folder() / L"update", r.problem).u8string();
+    r.setup.assign(setup.begin(), setup.end());
+    if (r.setup.empty()) std::fprintf(stderr, "update: %s\n", r.problem.c_str());
+    else std::fprintf(stderr, "update: ready %s\n", info.version.c_str());
+    return r;
+}
+
+bool start_update(const ReadyUpdate& update, bool reopen) {
+    if (update.setup.empty() || other_copy_open()) return false;
+    const fs::path folder = data_folder() / L"update";
+    std::error_code ec;
+    fs::remove(folder / kReopenFile, ec);
+    // Если не выйдет, во второй раз без спроса не пробуем.
+    Settings s = load_settings();
+    s.tried = update.info.version;
+    save_settings(s);
+    // Установщик сам ждёт, пока эта программа закроется.
+    const std::wstring arguments = std::wstring(reopen ? L"/SILENT /REOPEN=1" : L"/VERYSILENT") +
+                                   L" /SP- /SUPPRESSMSGBOXES /NOCANCEL /NORESTART /LOG=\"" + (folder / L"setup.log").wstring() + L"\"";
+    const bool ok = run_setup(widen(update.setup), update.info, arguments);
+    std::fprintf(stderr, "update: setup %s\n", ok ? "started" : "did not start");
+    return ok;
+}
+
+bool open_releases() {
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"" DISKCITY_RELEASES "/latest", nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
 } // namespace diskcity::platform
