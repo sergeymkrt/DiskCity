@@ -542,7 +542,7 @@ struct View {
 
     // Эту версию уже ставили, но программа осталась старой: сами больше не пробуем.
     bool tried_already() const { return settings.tried == updating.update.info.version; }
-    bool update_waiting() const { return updating.step == Updating::Step::Ready && !updating.hidden && !settings_open; }
+    bool update_waiting() const { return updating.step == Updating::Step::Ready && !updating.hidden; }
 
     void update_now() {
         if (dc::platform::other_copy_open()) {
@@ -1430,6 +1430,11 @@ struct View {
         host.set_paint_update([this] {
             if (Element e = ui->find("status"); e.valid()) e.text_value(status);
         });
+        if (settings_open) {
+            // Остальные панели прячем: BambouI рисует их буквы поверх карточки.
+            root.child(modal_layer(settings_card()));
+            return root;
+        }
         if (screen == Screen::Start) root.child(centered(start_card()));
         if (screen == Screen::Loading) root.child(centered(loading_card()));
         if (screen == Screen::City) {
@@ -1448,7 +1453,6 @@ struct View {
             corner.absolute().bottom(16).left(16).child(update_card());
             root.child(corner);
         }
-        if (settings_open) root.child(modal_layer(settings_card()));
         return root;
     }
 };
