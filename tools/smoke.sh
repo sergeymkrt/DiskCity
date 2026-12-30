@@ -15,7 +15,9 @@ log=$XDG_STATE_HOME/DiskCity/log.txt
 
 exec 3>"$work/display.pipe.tmp"
 Xvfb -displayfd 3 -screen 0 1400x900x24 -nolisten tcp 2>"$work/xvfb.log" &
-for _ in $(seq 50); do [ -s "$work/display.pipe.tmp" ] && break; sleep 0.2; done
+# На загруженной машине GitHub экран иногда поднимается дольше 10 секунд.
+for _ in $(seq 300); do [ -s "$work/display.pipe.tmp" ] && break; sleep 0.2; done
+[ -s "$work/display.pipe.tmp" ] || { cat "$work/xvfb.log"; echo "Xvfb не запустился за минуту"; exit 1; }
 DISPLAY=:$(cat "$work/display.pipe.tmp")
 export DISPLAY
 unset WAYLAND_DISPLAY
