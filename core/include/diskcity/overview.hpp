@@ -25,6 +25,7 @@ enum class JunkKind : std::uint8_t {
     Apps,       // кэш остальных программ
     Graphics,   // кэш шейдеров
     Packages,   // скачанные пакеты разработчика
+    Launchers,  // загрузки драйверов, лаунчеров и модов
     Installers, // установщики в «Загрузках»
     Leftovers,  // .tmp и недокачанное
     Dumps,      // отчёты о сбоях
