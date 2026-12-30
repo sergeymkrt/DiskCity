@@ -36,12 +36,6 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           ctest --test-dir out/core --verbose
           if ($LASTEXITCODE) { exit 1 }
-      - name: Диагностика размера (временно)
-        shell: pwsh
-        run: |
-          ./out/core/bin/DiskCityScan.exe C:\ --out plan1.html | Select-String 'Готово'
-          ./out/core/bin/DiskCityScan.exe C:\ --out plan2.html | Select-String 'Готово'
-          ./out/core/bin/disk_usage_probe.exe
 
   windows:
     runs-on: windows-latest

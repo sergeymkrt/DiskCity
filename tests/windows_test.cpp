@@ -134,7 +134,10 @@ int main() {
     SetEndOfFile(sparse);
     CloseHandle(sparse);
 
+    // Сжатие, которое не видно по атрибутам: так Windows хранит часть программ.
+    write(root / L"program.exe", 4 << 20);
     fs::current_path(root);
+    const bool compact = shell(L"compact /c /exe:lzx program.exe") == 0;
     const bool junction = shell(L"mklink /J junction ..\\outside") == 0;
     const bool loop = shell(L"mklink /J loop .") == 0;
     std::error_code ec;
@@ -167,7 +170,11 @@ int main() {
         check(find(t, root / L"bad\xd800name") != kNoNode, "broken UTF-16 name");
         const NodeId hole = find(t, root / L"sparse.bin");
         check(hole != kNoNode && (!has_sparse || t[hole].size < 1 << 20), "sparse file counts what it takes on disk");
-        check(p.files == 5, "nothing extra is found");
+        const NodeId packed = find(t, root / L"program.exe");
+        std::printf("   compact %d, 4 MB program takes %llu\n", compact, packed == kNoNode ? 0ull : (unsigned long long)t[packed].size);
+        check(packed != kNoNode && t[packed].size > 0 && (!compact || t[packed].size < 1 << 20),
+              "compressed program counts what it takes on disk");
+        check(p.files == 6, "nothing extra is found");
     }
     {
         Scan link((root / L"junction").u16string(), make_windows_reader());
