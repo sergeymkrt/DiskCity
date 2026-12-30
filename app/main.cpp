@@ -1,4 +1,6 @@
 // Окно: выбор папки, сканирование, город, поиск и удаление в корзину.
+#include "demo.hpp"
+#include "icons.hpp"
 #include "loader.hpp"
 #include "platform.hpp"
 #include "widgets.hpp"
@@ -9,8 +11,10 @@
 
 #include <bamboo/bamboo.hpp>
 #include <bamboo/components/input/InputApi.hpp>
+#include <bamboo/components/text/TextApi.hpp>
 #include <bamboo/native/NativeModule.hpp>
 #include <bamboo/native/NativeSurface.hpp>
+#include <bamboo/platform/desktop/IconImage.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -18,12 +22,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 using namespace bamboo;
 namespace dc = diskcity;
+namespace icons = diskcity::icons;
 using namespace diskcity::widgets;
 
 namespace {
@@ -95,6 +101,18 @@ struct Updating {
     bool reopen = false; // выходим, чтобы обновиться и открыться снова
 };
 
+const char* type_icon(dc::FileType t) {
+    switch (t) {
+    case dc::FileType::Video: return icons::kFilm;
+    case dc::FileType::Game: return icons::kGame;
+    case dc::FileType::Archive: return icons::kArchive;
+    case dc::FileType::Code: return icons::kCode;
+    case dc::FileType::Image: return icons::kImage;
+    case dc::FileType::Other: break;
+    }
+    return icons::kFile;
+}
+
 struct View {
     enum class Screen { Start, Loading, City };
 
@@ -109,6 +127,9 @@ struct View {
     dc::Later<std::u16string> folder_later;
     std::unique_ptr<dc::Loader> loader;
     std::unique_ptr<dc::LoadedCity> city;
+    dc::Later<dc::Town> backdrop_later; // выдуманный город за начальным экраном
+    bool backdrop_asked = false;
+    desktop::IconBitmap logo; // рисунок программы, пуст, если файла нет
     std::string message; // почему прошлое сканирование не удалось
     std::uint32_t hovered = dc::kNoBox, selected_box = dc::kNoBox;
     Target selected;
@@ -210,9 +231,35 @@ struct View {
         message = std::move(why);
         screen = Screen::Start;
         drives_later = dc::Later<std::vector<dc::platform::Drive>>::run(dc::platform::drives);
+        if (!city && !std::exchange(backdrop_asked, true))
+            backdrop_later = dc::Later<dc::Town>::run([] {
+                dc::Disk disk;
+                disk.tree = dc::make_demo_tree(1500, std::time(nullptr));
+                disk.demo = true;
+                return dc::build_town(disk, disk.tree.root());
+            });
         set_hovered(dc::kNoBox);
         poll();
         refresh();
+    }
+
+    // Город за начальным экраном вырастает справа от списка дисков.
+    void show_backdrop(const dc::Town& town) {
+        if (city) return; // настоящий уже готов
+        dc::scene::set_city(town.model.boxes, town.model.clusters);
+        dc::Camera to;
+        to.pitch = 0.5f;
+        to.yaw = 0.62f;
+        to.distance = 1900;
+        to.target = to.basis().right * -420.0f;
+        to.target.y = 0;
+        camera = to;
+        camera.distance = 2800;
+        camera.yaw -= 0.6f;
+        grow_from = now_seconds();
+        growing = true;
+        animate(grow_from);
+        fly(to);
     }
 
     void back_to_city() {
@@ -694,6 +741,7 @@ struct View {
             if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть.");
             if (auto f = find_later.take()) found_update(std::move(*f));
             if (auto u = download_later.take()) downloaded(std::move(*u));
+            if (auto t = backdrop_later.take()) show_backdrop(*t);
             if (auto d = drives_later.take()) {
                 drives = std::move(*d);
                 refresh();
@@ -719,7 +767,7 @@ struct View {
                 }
                 refresh();
             }
-            if (loader || drives_later.pending() || folder_later.pending() || town_later.pending() ||
+            if (loader || backdrop_later.pending() || drives_later.pending() || folder_later.pending() || town_later.pending() ||
                 found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending() ||
                 find_later.pending() || download_later.pending() || copies_later.pending() || sweep_later.pending())
                 poll();
@@ -1110,29 +1158,92 @@ struct View {
 
     // ---- Интерфейс ----
 
-    Element start_card() {
-        Element c = card();
-        c.w(px(440)).gap(12).px(24).py(22);
-        c.child(label("DiskCity", 26, kBright));
-        c.child(label("Выберите диск или папку. Программа читает только список файлов. "
-                      "Содержимое она открывает, лишь когда вы просите найти одинаковые файлы.", 13, kDim));
-        if (!message.empty()) c.child(label(message, 14, kWarn));
-        if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, kDim));
-        for (const auto& d : drives) {
-            Element row = div();
-            row.flex().items_center().justify_between().px(14).py(10).rounded(10);
-            row.bg(rgba(0x9FE8FF, 28)).cursor(Cursor::Hand);
-            row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root)); });
-            row.child(label(dc::utf8(d.root) + (d.label.empty() ? "" : "  " + dc::utf8(d.label)), 15,
-                            kBright));
-            if (d.total)
-                row.child(label("занято " + dc::human(d.used) + " из " + dc::human(d.total), 13, kDim));
-            c.child(row);
+    // Рисунок программы. Уменьшаем сами: видеокарта сделала бы края рваными.
+    Element picture(int size) {
+        const int pixels = std::min(logo.width, int(std::lround(float(size) * ui->scale())));
+        auto& ready = pictures[pixels];
+        if (!ready) ready = std::make_shared<const std::vector<std::uint8_t>>(desktop::resize_icon_bitmap(logo, pixels).rgba);
+        Element e = div();
+        e.w(px(float(size))).h(px(float(size))).shrink(0);
+        return e.image_rgba(ready, pixels, pixels, 1).image_key("logo" + std::to_string(pixels));
+    }
+    std::map<int, std::shared_ptr<const std::vector<std::uint8_t>>> pictures;
+
+    // Слева название и список, справа за ними виден город.
+    static constexpr float kStartWidth = 480;
+
+    Element start_page(Element&& content) {
+        Element page = div(), column = div(), name = strip(16), words = div();
+        page.absolute().top(0).left(0).size_full().flex().items_center();
+        page.px(area.w > 1100 ? 72.0f : 32.0f);
+        page.bg_gradient(rgba(0x070817, 235), rgba(0x070817, 0));
+        if (logo.valid()) name.child(picture(84));
+        Element big = title("DiskCity", 42);
+        Gradient holo;
+        holo.enabled = true;
+        holo.angle = 12;
+        holo.from = rgb(kCyan);
+        holo.to = rgb(kPink);
+        holo.stop_count = 3;
+        holo.stops[0] = {rgb(kCyan), 0.0f};
+        holo.stops[1] = {rgb(kViolet), 0.5f};
+        holo.stops[2] = {rgb(kPink), 1.0f};
+        big.text_gradient(holo);
+        words.flex_col().gap(2).child(big).child(label("Ваш диск в виде ночного города", 15, kText));
+        column.flex_col().gap(22).w(px(kStartWidth));
+        column.child(name.child(words)).child(std::move(content));
+        page.child(column);
+        return page;
+    }
+
+    Element drive_row(const dc::platform::Drive& d) {
+        constexpr float kInner = kStartWidth - 34, kWords = kInner - 24 - 40 - 12 - 12 - 16;
+        Element row = strip(12), words = div(), top = strip();
+        row.w(px(kInner)).h(px(62)).px(12).shrink(0).rounded(13).cursor(Cursor::Hand);
+        row.bg(rgba(0xA9B8FF, 18)).border(1, rgba(0xA9B8FF, 26));
+        on_hover(row, [](Style& s) {
+            s.bg = rgba(0xA9B8FF, 48);
+            s.border_color = rgba(kCyan, 170);
+        });
+        row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root)); });
+        const std::string used = d.total ? dc::human(d.used) + " из " + dc::human(d.total) : std::string();
+        const float right = used.empty() ? 0 : text_width(used, 13) + 4, left = kWords - right - 8;
+        Element name = strong(short_name(dc::utf8(d.root) + (d.label.empty() ? "" : "  " + dc::utf8(d.label)), 15, left * 0.94f), 15, kBright);
+        name.w(px(left)).ellipsis();
+        top.child(name);
+        if (!used.empty()) top.child(label(used, 13, kDim).w(px(right)).text_align(TextAlign::End));
+        words.flex_col().gap(8).w(px(kWords)).child(top);
+        if (d.total) {
+            const float share = float(double(d.used) / double(d.total));
+            const bool full = share > 0.9f; // места почти не осталось
+            words.child(meter(kWords, 5, share, rgb(full ? 0xFFB03A : kCyan), rgb(full ? 0xFF5E86 : kViolet)));
         }
-        Element row = div();
-        row.flex().gap(8);
+        row.child(badge(d.root == u"/" || d.total ? icons::kDrive : d.root.starts_with(u"/") ? icons::kFolder : icons::kNetwork, 40, kCyan));
+        row.child(words).child(icon(icons::kRight, 16, kDim));
+        return row;
+    }
+
+    Element start_card() {
+        constexpr float kInner = kStartWidth - 34;
+        Element c = card();
+        c.w(px(kStartWidth)).gap(14).py(16);
+        c.child(strong("Что показать?", 16, kBright));
+        if (!message.empty()) {
+            Element why = label(wrapped(message, 13, kInner - 30), 13, kWarn);
+            why.w(px(kInner - 26));
+            c.child(strip(10).child(icon(icons::kWarning, 16, kWarn)).child(why));
+        }
+        if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, kDim));
+        Element list = div();
+        list.flex_col().gap(8).w(px(kInner));
+        list.h(px(std::min(float(drives.size()) * 70 - 8, std::max(132.0f, area.h - 400))));
+        list.scroll_enabled(true).scroll_key("drives");
+        list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
+        for (const auto& d : drives) list.child(drive_row(d));
+        if (!drives.empty()) c.child(list);
+        Element row = strip();
         const bool choosing = folder_later.pending();
-        row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", choosing ? Look::Quiet : Look::Main, [this] {
+        row.child(button(icons::kFolderOpen, choosing ? "Окно выбора открыто…" : "Выбрать папку…", choosing ? Look::Quiet : Look::Main, [this] {
             if (folder_later.pending()) return;
             message = dc::platform::no_folder_dialog();
             if (!message.empty()) return refresh();
@@ -1140,34 +1251,31 @@ struct View {
             poll();
             refresh();
         }));
-        row.child(button("Настройки", Look::Quiet, [this] { open_settings(); }));
-        if (city) row.child(button("Назад к городу", Look::Quiet, [this] { back_to_city(); }));
+        if (city) row.child(button(icons::kBack, "Назад к городу", Look::Quiet, [this] { back_to_city(); }));
+        row.child(spacer()).child(button(icons::kSettings, "", Look::Quiet, [this] { open_settings(); }));
         c.child(row);
+        Element note = label(wrapped("Программа читает только список файлов. Содержимое она открывает, лишь когда вы просите "
+                                     "найти одинаковые файлы.", 12, kInner - 4), 12, kDim);
+        c.child(note.w(px(kInner)));
         return c;
     }
 
     Element loading_card() {
+        constexpr float kInner = kStartWidth - 42;
         Element c = card();
-        c.w(px(440)).gap(12).px(24).py(22);
+        c.w(px(kStartWidth)).gap(14).px(20).py(18);
         const dc::ScanProgress p = loader->progress();
         const std::uint64_t used = loader->used_bytes();
         const bool building = loader->state() == dc::Loader::State::Building;
-        c.child(label(building ? "Строю город…" : "Сканирую…", 20, kBright));
-        if (used > 0) {
-            const float share = building ? 1.0f : std::min(0.99f, float(double(p.bytes) / double(used)));
-            Element track = div(), fill = div();
-            track.w(px(392)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 34));
-            fill.w(px(std::max(6.0f, 392 * share))).h(px(6)).rounded(3).bg(rgb(0x9FE8FF));
-            track.child(fill);
-            c.child(track);
-        }
-        c.child(label(dc::files_count(p.files) + "  ·  " + dc::human(p.bytes), 15, kBright));
-        Element where = label(dc::utf8(p.current), 12, kDim);
-        where.w(px(392)).ellipsis();
-        c.child(where);
-        Element row = div();
-        row.flex().child(button("Отмена (Esc)", Look::Quiet, [this] { cancel_loading(); }));
-        c.child(row);
+        const float share = building ? 1.0f : used ? std::min(0.99f, float(double(p.bytes) / double(used))) : 0;
+        Element top = strip();
+        top.w(px(kInner)).child(strong(building ? "Строю город…" : "Сканирую…", 16, kBright)).child(spacer());
+        if (used > 0) top.child(title(std::to_string(int(share * 100)) + "%", 22, kCyan));
+        c.child(top);
+        if (used > 0) c.child(meter(kInner, 8, share, rgb(kCyan), rgb(kPink)));
+        c.child(label(dc::files_count(p.files) + "  ·  " + dc::human(p.bytes), 15, kText));
+        c.child(line(path_tail(dc::utf8(p.current), 12, kInner), 12, kDim, kInner));
+        c.child(strip().child(button(icons::kClose, "Отмена (Esc)", Look::Quiet, [this] { cancel_loading(); })));
         return c;
     }
 
@@ -1181,23 +1289,24 @@ struct View {
         std::vector<dc::NodeId> chain;
         for (dc::NodeId i = city->town.root; i != dc::kNoNode; i = tree()[i].parent) chain.push_back(i);
         std::reverse(chain.begin(), chain.end());
-        Element r = strip(4);
-        r.wrap().max_w(px(528));
+        Element r = strip(3);
+        r.wrap().max_w(px(500));
         for (std::size_t i = 0; i < chain.size(); ++i) {
             if (chain.size() > 6 && i == 2) { // середину длинного пути прячем
                 i = chain.size() - 3;
-                r.child(label("›", 15, kDim)).child(label("…", 15, kDim));
+                r.child(icon(icons::kRight, 14, kDim)).child(label("…", 14, kDim));
                 continue;
             }
             const bool last = i + 1 == chain.size();
-            if (i > 0) r.child(label("›", 15, kDim));
+            if (i > 0) r.child(icon(icons::kRight, 14, kDim));
+            const std::string full = dc::utf8(tree().name(chain[i]));
             Element crumb = div();
-            crumb.px(5).py(2).rounded(6).max_w(px(last ? 400 : 200));
-            Element name = label(dc::utf8(tree().name(chain[i])), last ? 17 : 15, last ? kBright : 0x9FE8FF);
-            name.max_w(px(last ? 390 : 190)).ellipsis();
-            crumb.child(name);
-            if (!last) {
-                crumb.bg(rgba(0x9FE8FF, 24)).cursor(Cursor::Hand);
+            crumb.px(6).py(3).rounded(7);
+            if (last) {
+                crumb.child(strong(short_name(full, 16, 360), 16, kBright));
+            } else {
+                crumb.child(label(short_name(full, 14, 180), 14, kCyan)).cursor(Cursor::Hand);
+                on_hover(crumb, [](Style& s) { s.bg = rgba(0xA9B8FF, 48); });
                 crumb.on_click([this, node = chain[i]] { enter(node); });
             }
             r.child(crumb);
@@ -1205,24 +1314,52 @@ struct View {
         return r;
     }
 
+    // Из чего состоит папка: полоса в цветах зданий. Щелчок открывает «Типы».
+    Element types_bar() {
+        Element bar = div();
+        bar.flex().gap(2).full_width().h(px(8)).cursor(Cursor::Hand);
+        bar.on_click([this] {
+            list_open = true;
+            clear_search();
+            show_tab(Tab::Types);
+        });
+        const auto& types = city->town.overview.types;
+        std::uint64_t all = 0;
+        for (const dc::Found& f : types) all += f.bytes;
+        for (int i = 0; all && i < dc::kFileTypeCount; ++i) {
+            const int k = (i + 1) % dc::kFileTypeCount; // «прочее» последним, как в подписи внизу
+            const std::uint64_t bytes = types[std::size_t(k)].bytes;
+            if (!bytes) continue;
+            Element part = div();
+            part.grow(float(double(bytes) / double(all))).basis(px(4)).h(px(8)).rounded(3);
+            bar.child(part.bg(rgb(dc::type_color(dc::FileType(k)))));
+        }
+        return bar;
+    }
+
     Element summary_card() {
         const dc::Node& root = tree()[city->town.root];
         const dc::ScanProgress& scan = city->disk->scan;
+        const bool inside = city->town.root != tree().root();
         Element c = card();
-        c.absolute().top(16).left(16).max_w(px(560));
-        c.child(breadcrumbs());
-        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 14, kText));
+        c.absolute().top(16).left(16).max_w(px(580)).gap(12);
+        Element top = strip(12), words = div(), sums = strip(10);
+        if (logo.valid()) top.child(picture(48));
+        sums.px(6).child(title(dc::human(root.size), 18)).child(label(dc::files_count(root.file_count), 13, kDim));
+        words.flex_col().gap(3).child(breadcrumbs()).child(sums);
+        c.child(top.child(words));
+        c.child(types_bar());
         std::string left_out; // что не вошло в размер
         if (const auto n = scan.denied + scan.failed) left_out = "Не прочитано: " + dc::folders_count(n);
         if (const auto n = scan.cloud_files)
             left_out += (left_out.empty() ? "Только в облаке: " : "  ·  только в облаке: ") + dc::files_count(n);
         if (!left_out.empty()) c.child(label(left_out, 12, kDim));
         Element r = strip();
-        if (city->town.root != tree().root()) r.child(button("Вверх", Look::Quiet, [this] { go_up(); }));
-        r.child(button("Общий вид", Look::Quiet, [this] { fly(home); }));
-        r.child(button("Обновить", Look::Quiet, [this] { rescan(); }));
-        r.child(button("Другая папка", Look::Quiet, [this] { show_start(); }));
-        r.child(button("Настройки", Look::Quiet, [this] { open_settings(); }));
+        if (inside) r.child(button(icons::kUp, "Вверх", Look::Quiet, [this] { go_up(); }));
+        r.child(button(icons::kOverview, "Общий вид", Look::Quiet, [this] { fly(home); }));
+        r.child(button(icons::kRefresh, "Обновить", Look::Quiet, [this] { rescan(); }));
+        r.child(button(icons::kDrive, "Другая папка", Look::Quiet, [this] { show_start(); }));
+        r.child(button(icons::kSettings, "", Look::Quiet, [this] { open_settings(); }));
         c.child(r);
         return c;
     }
@@ -1241,15 +1378,13 @@ struct View {
     // Файл или папка в списке. Щелчок ведёт к ним камеру.
     Element item_row(dc::NodeId id, float width, bool with_path, bool with_date = false) {
         const dc::Node& n = tree()[id];
-        Element r = strip();
-        r.w(px(width)).px(6).py(4).rounded(8).cursor(Cursor::Hand);
-        if (selected == Target{id, false}) r.bg(rgba(0x9FE8FF, 45));
+        Element r = strip(10);
+        r.w(px(width)).px(8).py(6).rounded(11).cursor(Cursor::Hand);
+        if (selected == Target{id, false}) r.bg(rgba(kCyan, 40)).border(1, rgba(kCyan, 120));
+        else on_hover(r, [](Style& s) { s.bg = rgba(0xA9B8FF, 34); });
         r.on_click([this, id] { go_to(id); });
-        Element dot = div();
-        dot.w(px(10)).h(px(10)).rounded(n.directory ? 5 : 3);
-        dot.bg(n.directory ? rgb(kDim) : rgb(dc::type_color(n.type)));
         Element names = div();
-        const float text = width - 12 - 10 - 66 - 16;
+        const float text = width - 16 - 28 - 70 - 20;
         names.flex_col().gap(1).w(px(text));
         names.child(line(short_name(dc::utf8(tree().name(id)), 14, text), 14, kBright, text));
         if (with_path) {
@@ -1257,28 +1392,29 @@ struct View {
             const float left = text - (when.empty() ? 0 : text_width(when, 12) + 2);
             names.child(line(when + path_tail(place_of(n.parent), 12, left), 12, kDim, text));
         }
-        Element size = label(n.cloud ? "в облаке" : dc::human(n.size), 13, kText);
-        size.w(px(66)).text_align(TextAlign::End);
-        r.child(dot).child(names).child(size);
+        Element size = strong(n.cloud ? "в облаке" : dc::human(n.size), 13, kText);
+        size.w(px(70)).text_align(TextAlign::End);
+        r.child(badge(n.directory ? icons::kFolder : type_icon(n.type), 28, n.directory ? kDim : dc::type_color(n.type)));
+        r.child(names).child(size);
         return r;
     }
 
     Element search_card() {
         constexpr float kInner = 360;
         Element c = card();
-        c.absolute().top(16).right(16).px(12).py(12);
+        c.absolute().top(16).right(16).px(14).py(14);
         field::InputProps p;
         p.name = field_name();
         p.value = query;
         p.placeholder = "Поиск по имени (Ctrl+F)";
-        p.width = query.empty() ? kInner : kInner - 42;
-        p.height = 36;
+        p.width = kInner - (query.empty() ? 26 : 62);
+        p.height = 38;
         p.size = 14;
-        p.radius = 9;
-        p.background = "#141B33";
-        p.border_color = "#33476B";
-        p.text_color = "#EAF2FF";
-        p.placeholder_color = "#9FB0D8";
+        p.padding_x = 8;
+        p.background = "none";
+        p.border = 0;
+        p.text_color = "#F1F4FF";
+        p.placeholder_color = "#94A2CC";
         Element input = field::build(p);
         input.on_text_change([this](const std::string& s) { search(s); });
         input.on_enter([this] {
@@ -1289,35 +1425,36 @@ struct View {
             clear_search();
             refresh();
         });
-        Element top = strip();
-        top.child(input);
+        Element top = strip(2);
+        top.w(px(kInner)).h(px(40)).pl(12).rounded(12).bg(rgba(0x04061A, 150)).border(1, rgba(0xA9B8FF, 60));
+        top.child(icon(icons::kSearch, 16, kCyan)).child(input);
         if (!query.empty())
-            top.child(button("×", Look::Quiet, [this] {
+            top.child(small_button(icons::kClose, [this] {
                 clear_search();
                 refresh();
             }));
         c.child(top);
 
         const bool open = list_open || !query.empty();
-        if (open && query.empty()) c.child(tabs());
+        if (open && query.empty()) c.child(tabs(kInner));
         Element head = strip();
-        Element caption = label(wrapped(list_title(), 13, query.empty() ? kInner - 100 : kInner - 4), 13, kDim);
-        caption.w(px(query.empty() ? kInner - 96 : kInner));
+        Element caption = label(wrapped(list_title(), 13, query.empty() ? kInner - 40 : kInner - 4), 13, kDim);
+        caption.w(px(query.empty() ? kInner - 36 : kInner));
         head.child(caption);
         if (query.empty()) {
             Element side = div();
-            side.w(px(88)).flex().justify_end();
+            side.w(px(28)).flex().justify_end();
             if (open && tab == Tab::Types && type_open >= 0)
-                side.child(button("Назад", Look::Quiet, [this] { show_tab(Tab::Types); }));
+                side.child(small_button(icons::kBack, [this] { show_tab(Tab::Types); }));
             else
-                side.child(button(open ? "Свернуть" : "Показать", Look::Quiet, [this] { toggle(list_open); }));
+                side.child(small_button(open ? icons::kChevronUp : icons::kChevronDown, [this] { toggle(list_open); }));
             head.child(side);
         }
         c.child(head);
         if (!open) return c;
         Element list = div();
         list.flex_col().gap(2).w(px(kInner));
-        list.max_h(px(std::max(120.0f, area.h - (help ? 512 : 266))));
+        list.max_h(px(std::max(120.0f, area.h - (help ? 632 : 272))));
         list.scroll_enabled(true).scroll_key("list");
         list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         const float row = kInner - 10;
@@ -1331,11 +1468,11 @@ struct View {
         return c;
     }
 
-    Element tabs() {
+    Element tabs(float width) {
         const std::pair<Tab, const char*> all[] = {
             {Tab::Big, "Большие"}, {Tab::Old, "Старые"}, {Tab::Junk, "Кэш"}, {Tab::Copies, "Копии"}, {Tab::Types, "Типы"}};
-        Element r = strip(4);
-        for (const auto& [t, name] : all) r.child(chip(name, tab == t, [this, t = t] { show_tab(t); }));
+        Element r = segments(width);
+        for (const auto& [t, name] : all) r.child(segment(name, tab == t, [this, t = t] { show_tab(t); }));
         return r;
     }
 
@@ -1391,11 +1528,10 @@ struct View {
     }
 
     void add_old(Element& list, float width) {
-        Element years = strip(4);
-        years.px(6).py(4);
+        Element years = segments(width);
         const char* names[] = {"1 год и дольше", "2 года", "5 лет"};
         for (std::size_t i = 0; i < dc::kOldYears.size(); ++i)
-            years.child(chip(names[i], old_years == i, [this, i] {
+            years.child(segment(names[i], old_years == i, [this, i] {
                 old_years = i;
                 refresh();
             }));
@@ -1410,16 +1546,16 @@ struct View {
         for (const dc::Junk& j : city->town.overview.junk) {
             Element head = strip();
             head.w(px(width)).px(6).py(4);
-            Element size = label(dc::human(j.bytes), 14, kBright);
+            Element size = strong(dc::human(j.bytes), 14, kBright), name = strong(dc::junk_title(j.kind), 14, kCyan);
             size.w(px(80)).text_align(TextAlign::End);
-            head.child(line(dc::junk_title(j.kind), 14, 0x9FE8FF, width - 100)).child(size);
+            head.child(name.w(px(width - 100)).ellipsis()).child(size);
             list.child(head);
             add_text(list, dc::junk_advice(j.kind, linux_paths), width);
             add_items(list, {j.best.begin(), j.best.begin() + std::ptrdiff_t(std::min(kRows, j.best.size()))}, width);
             if (j.places > kRows) add_text(list, "И ещё мест: " + dc::grouped(j.places - kRows), width);
             if (!sweepable(j).empty()) {
                 Element r = strip();
-                r.px(6).py(4).child(button("Очистить…", Look::Quiet, [this, kind = j.kind] {
+                r.px(6).py(4).child(button(icons::kClean, "Очистить…", Look::Quiet, [this, kind = j.kind] {
                     for (const dc::Junk& now : city->town.overview.junk)
                         if (now.kind == kind) return ask_cleaning(now);
                 }));
@@ -1432,20 +1568,17 @@ struct View {
         constexpr std::size_t kGroups = 30, kRows = 6;
         const auto again = [&](const char* name) {
             Element r = strip();
-            r.px(6).py(4).child(button(name, Look::Main, [this] { search_copies(); }));
+            r.px(6).py(4).child(button(icons::kSearch, name, Look::Main, [this] { search_copies(); }));
             list.child(r);
         };
         if (copies_later.pending()) {
             const auto done = copies_progress->done.load(), total = copies_progress->total.load();
             const float share = total ? float(double(done) / double(total)) : 0, whole = width - 12;
-            Element track = div(), fill = div();
-            track.w(px(whole)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 34));
-            fill.w(px(std::max(6.0f, whole * share))).h(px(6)).rounded(3).bg(rgb(0x9FE8FF));
-            list.child(div().px(6).py(4).child(track.child(fill)));
+            list.child(div().px(6).py(4).child(meter(whole, share)));
             add_text(list, total ? "Проверено " + dc::human(done) + " из " + dc::human(total) + ". Можно пока смотреть город."
                                  : "Отбираю файлы одного размера…", width);
             Element r = strip();
-            r.px(6).py(4).child(button("Остановить", Look::Quiet, [this] { stop_copies(); }));
+            r.px(6).py(4).child(button(icons::kClose, "Остановить", Look::Quiet, [this] { stop_copies(); }));
             list.child(r);
             return;
         }
@@ -1468,7 +1601,7 @@ struct View {
             const dc::DuplicateGroup& g = copies->groups[i];
             Element head = strip();
             head.w(px(width)).px(6).py(4);
-            head.child(label("Одинаковых: " + std::to_string(g.copies.size()) + "  ·  лишнее " + dc::human(g.extra()), 13, 0x9FE8FF));
+            head.child(strong("Одинаковых: " + std::to_string(g.copies.size()) + "  ·  лишнее " + dc::human(g.extra()), 13, kCyan));
             list.child(head);
             for (std::size_t k = 0; k < std::min(kRows, g.copies.size()); ++k)
                 list.child(item_row(g.copies[k].node, width, true));
@@ -1490,20 +1623,22 @@ struct View {
             const dc::Found& f = types[std::size_t(i)];
             const float share = float(double(f.bytes) / all), inner = width - 12;
             const std::uint32_t color = dc::type_color(dc::FileType(i));
-            Element row = div(), top = strip(), track = div(), fill = div();
-            row.flex_col().gap(5).w(px(width)).px(6).py(7).rounded(8).cursor(Cursor::Hand);
+            Element row = strip(10), words = div(), top = strip();
+            row.w(px(width)).px(8).py(8).rounded(11).cursor(Cursor::Hand);
+            on_hover(row, [](Style& s) { s.bg = rgba(0xA9B8FF, 34); });
             row.on_click([this, i] {
                 type_open = i;
                 ui->set_scroll_offset("list", 0);
                 refresh();
             });
-            Element size = label(dc::human(f.bytes) + "  ·  " + std::to_string(int(share * 100 + 0.5f)) + "%", 13, kText);
-            size.w(px(130)).text_align(TextAlign::End);
-            top.child(line(capital(dc::type_name(dc::FileType(i))), 14, kBright, inner - 138)).child(size);
-            track.w(px(inner)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 28));
-            fill.w(px(std::max(3.0f, inner * std::min(1.0f, share)))).h(px(6)).rounded(3).bg(rgb(color));
-            row.child(top).child(track.child(fill)).child(label(dc::files_count(f.files), 12, kDim));
-            list.child(row);
+            const float text = inner - 4 - 38 - 10;
+            Element size = strong(dc::human(f.bytes) + "  ·  " + std::to_string(int(share * 100 + 0.5f)) + "%", 13, kText);
+            size.w(px(136)).text_align(TextAlign::End);
+            top.child(line(capital(dc::type_name(dc::FileType(i))), 14, kBright, text - 144)).child(size);
+            words.flex_col().gap(5).w(px(text)).child(top);
+            words.child(meter(text, 5, std::min(1.0f, share), rgba(color, 150), rgb(color)));
+            words.child(label(dc::files_count(f.files), 12, kDim));
+            list.child(row.child(badge(type_icon(dc::FileType(i)), 38, color)).child(words));
         }
     }
 
@@ -1514,44 +1649,47 @@ struct View {
 
     // Когда панели спрятаны, остаётся только способ их вернуть.
     Element panels_pill() {
-        Element c = div();
-        c.absolute().bottom(16).right(16).ignore_drag().on_hover_move([](float, float) {});
-        c.child(button("Показать панели (Tab)", Look::Quiet, [this] { toggle(panels); }));
+        Element c = card();
+        c.absolute().bottom(16).right(16).px(6).py(6);
+        c.child(button(icons::kEye, "Показать панели (Tab)", Look::Quiet, [this] { toggle(panels); }));
         return c;
     }
 
     Element legend() {
         Element c = card();
-        c.absolute().bottom(16).right(16).gap(6).px(14).py(10);
+        c.absolute().bottom(16).right(16).gap(8).px(16).py(10);
         Element types = strip(14);
         // В узком окне цвета не помещаются рядом с карточкой файла.
-        const bool colors = help || !selected || area.w > 1020;
+        const bool colors = help || !selected || area.w > 1100;
         for (int i = 0; colors && i < dc::kFileTypeCount; ++i) {
             const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
             Element item = strip(6), dot = div();
-            dot.w(px(10)).h(px(10)).rounded(3).bg(rgb(dc::type_color(type)));
+            dot.w(px(9)).h(px(9)).shrink(0).rounded(3).bg(rgb(dc::type_color(type)));
+            dot.shadow(8, 0, rgba(dc::type_color(type), 170));
             item.child(dot).child(label(dc::type_name(type), 12, kText));
             types.child(item);
         }
-        types.child(button(help ? "Скрыть (F1)" : "Управление", Look::Quiet, [this] { toggle(help); }));
+        types.child(button(icons::kKeyboard, help ? "Скрыть (F1)" : "Управление", Look::Quiet, [this] { toggle(help); }));
         if (help) {
-            const std::pair<const char*, const char*> rows[] = {
-                {"Щелчок", "выбрать здание или район"},
-                {"Двойной щелчок", "войти в папку, подлететь к файлу"},
-                {"Левая кнопка", "тянуть город"},
-                {"Правая кнопка", "вращать"},
-                {"Колесо", "ближе и дальше"},
-                {"WASD, Q и E", "движение и поворот, с Shift быстрее"},
-                {"Home", "общий вид"},
-                {"Backspace", "на папку выше"},
-                {"Tab", "спрятать или вернуть панели"},
+            const std::pair<std::vector<const char*>, const char*> rows[] = {
+                {{"Щелчок"}, "выбрать здание или район"},
+                {{"Двойной щелчок"}, "войти в папку, подлететь к файлу"},
+                {{"Левая кнопка"}, "тянуть город"},
+                {{"Правая кнопка"}, "вращать"},
+                {{"Колесо"}, "ближе и дальше"},
+                {{"W", "A", "S", "D", "Q", "E"}, "движение и поворот, с Shift быстрее"},
+                {{"Home"}, "общий вид"},
+                {{"Backspace"}, "на папку выше"},
+                {{"Tab"}, "спрятать или вернуть панели"},
             };
-            c.child(label("Чем свежее файл, тем ярче здание.", 13, kText));
-            for (const auto& [what, does] : rows) {
-                Element row = strip(0);
-                row.child(line(what, 13, kBright, 130)).child(label(does, 13, kDim));
-                c.child(row);
+            c.child(strong("Управление", 15, kBright));
+            for (const auto& [keys, does] : rows) {
+                Element row = strip(0), caps = strip(3);
+                caps.w(px(176));
+                for (const char* k : keys) caps.child(keycap(k));
+                c.child(row.child(caps).child(label(does, 13, kText)));
             }
+            c.child(label("Чем свежее файл, тем ярче здание.", 13, kDim));
             Element meter = label(status, 12, kDim);
             meter.key("status").w(px(400));
             c.child(meter);
@@ -1592,63 +1730,95 @@ struct View {
     Element tooltip() {
         const Facts f = facts(target_of(hovered));
         Element c = card();
-        c.absolute().gap(3).px(12).py(8).rounded(10).max_w(px(420));
-        c.ignore_pointer();
+        c.absolute().gap(3).px(13).py(9).rounded(12).max_w(px(420));
+        c.ignore_pointer().index(1); // свой слой: иначе буквы панелей видны поверх подсказки
         // У края окна подсказка переходит на другую сторону от курсора.
         if (mouse_x > area.w - 440) c.right(area.w - mouse_x + 14);
         else c.left(mouse_x + 16);
         if (mouse_y > area.h - 90) c.bottom(area.h - mouse_y + 10);
         else c.top(mouse_y + 18);
-        Element title = label(short_name(f.title, 14, 392), 14, kBright);
-        c.child(title).child(label(f.line, 13, kDim));
+        c.child(strong(short_name(f.title, 14, 370), 14, kBright)).child(label(f.line, 13, kDim));
         return c;
     }
 
     Element selection_card() {
+        constexpr float kInner = 452;
         const Facts f = facts(selected);
         const dc::Node& n = tree()[selected.node];
         const bool folder = selected.group || n.directory;
         Element c = card();
-        c.w(px(440));
-        Element top = strip();
-        top.child(line(short_name(f.title, 16, 366), 16, kBright, 366)).child(button("×", Look::Quiet, [this] { select({}); }));
-        Element path = label(wrapped(dc::utf8(tree().path(selected.node)), 13, 404, 6), 13, kDim);
-        path.w(px(408));
-        c.child(top).child(label(f.line, 13, kText)).child(path);
+        c.w(px(kInner + 34)).gap(12);
+        Element top = strip(12), words = div(), name = strong(short_name(f.title, 16, 335), 16, kBright);
+        words.flex_col().gap(2).w(px(kInner - 44 - 28 - 24));
+        words.child(name.w(px(356)).ellipsis()).child(line(f.line, 13, kText, 356));
+        top.items_start();
+        top.child(badge(selected.group ? icons::kBuildings : folder ? icons::kFolder : type_icon(n.type), 44,
+                        folder ? kCyan : dc::type_color(n.type)));
+        c.child(top.child(words).child(small_button(icons::kClose, [this] { select({}); })));
+        Element path = label(wrapped(dc::utf8(tree().path(selected.node)), 13, kInner - 28, 6), 13, kDim), box = div();
+        path.w(px(kInner - 24));
+        c.child(box.w(px(kInner)).px(12).py(9).rounded(11).bg(rgba(0x04061A, 130)).child(path));
         const bool own = selected.group || model().locate(tree(), selected.node).own;
         if (!own && !n.directory && n.size > 0)
             c.child(label("Мелкий файл: стоит внутри здания «Ещё N файлов».", 12, kDim));
         if (selected_copies)
-            c.child(label("Точно такой же файл лежит ещё в других местах: " + dc::grouped(selected_copies), 12, 0x9FE8FF));
-        for (const dc::NodeId id : group_items) c.child(item_row(id, 408, false));
+            c.child(label("Точно такой же файл лежит ещё в других местах: " + dc::grouped(selected_copies), 12, kCyan));
+        if (!group_items.empty()) {
+            Element items = div();
+            items.flex_col().gap(1);
+            for (const dc::NodeId id : group_items) items.child(item_row(id, kInner, false));
+            c.child(items);
+        }
         Element r = strip();
-        r.w(px(408));
+        r.w(px(kInner));
         if (folder && selected.node != city->town.root)
-            r.child(button("Войти", Look::Main, [this] { enter(selected.node); }));
+            r.child(button(icons::kEnter, "Войти", Look::Main, [this] { enter(selected.node); }));
         if (!folder && n.parent != city->town.root)
-            r.child(button("Войти в папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
+            r.child(button(icons::kEnter, "В папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
         if (folder && selected_box != dc::kNoBox) // к файлу ведёт двойной щелчок
-            r.child(button("Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
+            r.child(button(icons::kFly, "Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
         if (!city->disk->demo)
-            r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(selected.node); }));
-        if (!folder && can_remove()) r.child(spacer()).child(button("В корзину", Look::Danger, [this] { ask_removal(); }));
+            r.child(button(icons::kExplorer, dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(selected.node); }));
+        if (!folder && can_remove())
+            r.child(spacer()).child(button(icons::kTrash, "В корзину", Look::Danger, [this] { ask_removal(); }));
         c.child(r);
         return c;
     }
 
+    // Сообщение со значком и строкой кнопок под ним.
+    Element message_card(const char* svg, const std::string& text, Element&& buttons) {
+        Element c = card(), row = strip(12);
+        c.w(px(486)).gap(12);
+        Element words = label(wrapped(text, 14, 378), 14, kBright);
+        c.child(row.child(badge(svg, 36, kCyan)).child(words.w(px(384)))).child(std::move(buttons));
+        return c;
+    }
+
     Element notice_card() {
-        Element c = card();
-        c.w(px(440));
-        c.child(label(wrapped(notice, 14, 404), 14, kBright));
         Element r = strip();
         if (notice_bin && dc::platform::can_trash())
-            r.child(button("Открыть корзину", Look::Quiet, [this] { open_trash(); }));
-        r.child(button("Закрыть", Look::Quiet, [this] {
+            r.child(button(icons::kTrash, "Открыть корзину", Look::Quiet, [this] { open_trash(); }));
+        r.child(button(icons::kClose, "Закрыть", Look::Quiet, [this] {
             notice.clear();
             refresh();
         }));
-        c.child(r);
+        return message_card(icons::kInfo, notice, std::move(r));
+    }
+
+    // Окно вопроса: плотный фон, чтобы город не мешал читать.
+    Element dialog(const char* svg, std::uint32_t color, const std::string& name, float inner) {
+        Element c = card(), top = strip(14);
+        c.w(px(inner + 50)).gap(14).px(24).py(22);
+        c.bg_gradient(rgb(0x131736), rgb(0x0B0E24), 90);
+        c.shadow(48, 18, rgba(0x000000, 170));
+        c.child(top.child(badge(svg, 44, color)).child(title(name, 17)));
         return c;
+    }
+
+    // Кнопки вопроса стоят справа, главная последней.
+    static Element answers(float inner) {
+        Element r = strip(10);
+        return r.w(px(inner)).justify_end().pt(2);
     }
 
     Element removal_card() {
@@ -1656,12 +1826,12 @@ struct View {
         constexpr float kInner = 512;
         const dc::TrashCheck& k = removal->check;
         const bool refused = removal->step == Step::Refused;
-        Element c = card();
-        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
-        c.child(label(refused ? "Файл не удалён" : "Переместить файл в корзину?", 20, kBright));
+        Element c = refused ? dialog(icons::kWarning, kWarn, "Файл не удалён", kInner)
+                            : dialog(icons::kTrash, 0xFF7A9A, "Переместить файл в корзину?", kInner);
         // Путь целиком: человек должен видеть, что именно удаляет.
-        Element path = label(wrapped(dc::utf8(k.path), 14, kInner - 16), 14, kText), box = div();
-        path.w(px(kInner - 12));
+        Element path = label(wrapped(dc::utf8(k.path), 14, kInner - 40), 14, kBright), box = div();
+        path.w(px(kInner - 36));
+        box.px(12).py(10).rounded(11).bg(rgba(0x04061A, 150)).border(1, rgba(0xA9B8FF, 30));
         box.flex_col().w(px(kInner)).max_h(px(180)).scroll_enabled(true).scroll_key("removal path");
         box.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         box.child(path);
@@ -1671,17 +1841,17 @@ struct View {
             e.w(px(kInner));
             c.child(e);
         };
-        Element r = strip();
+        Element r = answers(kInner);
         switch (removal->step) {
         case Step::Checking:
             paragraph("Проверяю файл…", kDim);
-            r.child(button("Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
+            r.child(button(nullptr, "Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
             break;
         case Step::Ask: {
             std::string facts = dc::human(k.size);
             if (k.size >= 1024) facts += " (" + dc::grouped(k.size) + " Б)";
             if (const std::string when = dc::date(k.mtime); !when.empty()) facts += "  ·  изменён " + when;
-            c.child(label(facts, 15, kBright));
+            c.child(strong(facts, 15, kBright));
             if (city->disk->demo) paragraph("Это выдуманный файл: он исчезнет только из города.", kDim);
             else paragraph("Файл можно будет вернуть из корзины. Место освободится, когда вы её очистите.", kDim);
             if (!removal->twin.empty())
@@ -1691,16 +1861,16 @@ struct View {
             if (k.synced)
                 paragraph("Файл лежит в облачной папке, например OneDrive. Он исчезнет из облака и на других "
                           "ваших устройствах.", kWarn);
-            r.child(button("Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
-            r.child(button("В корзину", Look::Danger, [this] { confirm_removal(); }));
+            r.child(button(nullptr, "Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
+            r.child(button(icons::kTrash, "В корзину", Look::Danger, [this] { confirm_removal(); }));
             break;
         }
         case Step::Moving: paragraph("Перемещаю в корзину…", kDim); break;
         case Step::Refused:
             paragraph(removal->why, kWarn);
-            r.child(button("Понятно (Esc)", Look::Main, [this] { close_removal(); }));
             if (!city->disk->demo)
-                r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(removal->node); }));
+                r.child(button(icons::kExplorer, dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(removal->node); }));
+            r.child(button(icons::kCheck, "Понятно (Esc)", Look::Main, [this] { close_removal(); }));
             break;
         }
         c.child(r);
@@ -1711,30 +1881,25 @@ struct View {
         constexpr float kInner = 512;
         const Cleaning& k = *cleaning;
         const bool linux_paths = tree().name(tree().root()).starts_with(u'/');
-        Element c = card();
-        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
+        Element c = dialog(icons::kClean, kCyan, k.progress ? "Перемещаю в корзину…" : "Убрать всё это в корзину?", kInner);
         const auto paragraph = [&](const std::string& s, std::uint32_t color) {
             Element e = label(wrapped(s, 14, kInner - 4), 14, color);
             e.w(px(kInner));
             c.child(e);
         };
-        c.child(label(k.progress ? "Перемещаю в корзину…" : "Переместить в корзину всё это?", 20, kBright));
-        c.child(label(std::string(dc::junk_title(k.kind)) + "  ·  " + dc::human(k.bytes), 15, kBright));
-        Element r = strip();
+        c.child(strong(std::string(dc::junk_title(k.kind)) + "  ·  " + dc::human(k.bytes), 15, kBright));
+        Element r = answers(kInner);
         if (k.progress) {
             const float share = float(std::min(1.0, double(k.progress->bytes.load()) / double(std::max<std::uint64_t>(1, k.bytes))));
-            Element track = div(), fill = div();
-            track.w(px(kInner)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 34));
-            fill.w(px(std::max(6.0f, kInner * share))).h(px(6)).rounded(3).bg(rgb(0x9FE8FF));
-            c.child(track.child(fill));
+            c.child(meter(kInner, 8, share, rgb(kCyan), rgb(kPink)));
             paragraph("Уже в корзине: " + dc::human(k.progress->bytes.load()), kDim);
-            r.child(button(k.progress->stop ? "Останавливаю…" : "Остановить (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
+            r.child(button(nullptr, k.progress->stop ? "Останавливаю…" : "Остановить (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
             c.child(r);
             return c;
         }
         // Все места целиком: человек должен видеть, что именно убирает.
         Element list = div();
-        list.flex_col().gap(8).w(px(kInner)).max_h(px(std::max(80.0f, std::min(260.0f, area.h - 420))));
+        list.flex_col().gap(8).w(px(kInner)).max_h(px(std::max(80.0f, std::min(260.0f, area.h - 450))));
         list.scroll_enabled(true).scroll_key("cleaning");
         list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         for (const dc::NodeId id : k.places) {
@@ -1754,8 +1919,8 @@ struct View {
         paragraph("Место освободится, когда вы очистите корзину. До этого всё можно вернуть.", kDim);
         if (k.kind == dc::JunkKind::Packages || k.kind == dc::JunkKind::Apps || k.kind == dc::JunkKind::Launchers)
             paragraph(dc::junk_advice(k.kind, linux_paths), kWarn);
-        r.child(button("Отмена (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
-        r.child(button("В корзину", Look::Danger, [this] { start_cleaning(); }));
+        r.child(button(nullptr, "Отмена (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
+        r.child(button(icons::kTrash, "В корзину", Look::Danger, [this] { start_cleaning(); }));
         c.child(r);
         return c;
     }
@@ -1777,69 +1942,66 @@ struct View {
     }
 
     Element update_card() {
-        Element c = card();
-        c.w(px(440));
         const bool waiting = update_waiting();
-        c.child(label(wrapped(waiting ? update_text() : "DiskCity обновлён до версии " DISKCITY_VERSION ".", 14, 404), 14, kBright));
         Element r = strip();
-        if (waiting) r.child(button("Обновить сейчас", Look::Main, [this] { update_now(); }));
-        r.child(button(waiting ? "Позже" : "Закрыть", Look::Quiet, [this, waiting] {
+        if (waiting) r.child(button(icons::kDownload, "Обновить сейчас", Look::Main, [this] { update_now(); }));
+        r.child(button(nullptr, waiting ? "Позже" : "Закрыть", Look::Quiet, [this, waiting] {
             (waiting ? updating.hidden : just_updated) = waiting;
             refresh();
         }));
-        c.child(r);
-        return c;
+        return message_card(waiting ? icons::kDownload : icons::kCheck,
+                            waiting ? update_text() : "DiskCity обновлён до версии " DISKCITY_VERSION ".", std::move(r));
     }
 
     Element settings_card() {
-        constexpr float kInner = 440;
-        Element c = card();
-        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
-        c.child(label("Настройки", 20, kBright));
+        constexpr float kInner = 480;
+        Element c = dialog(icons::kSettings, kCyan, "Настройки", kInner);
         const auto paragraph = [&](const std::string& s, std::uint32_t color) {
             Element e = label(wrapped(s, 13, kInner - 4), 13, color);
             e.w(px(kInner));
             c.child(e);
         };
-        Element r = strip();
+        Element r = answers(kInner);
+        r.child(button(icons::kGlobe, "Страница релизов", Look::Quiet, [this] {
+            if (shell_later.pending()) return;
+            shell_later = dc::Later<bool>::run([] { return dc::platform::open_releases(); });
+            poll();
+        }));
         if (dc::platform::installed()) {
             c.child(label("Версия " DISKCITY_VERSION, 14, kText));
-            Element row = strip(10), box = div();
-            box.w(px(20)).h(px(20)).rounded(6).flex().items_center().justify_center();
-            box.bg(settings.auto_update ? rgb(0x9FE8FF) : rgba(0x9FE8FF, 34));
-            if (settings.auto_update) {
-                Element mark = div();
-                box.child(mark.w(px(10)).h(px(10)).rounded(3).bg(rgb(0x0B0E1A)));
-            }
-            row.child(box).child(label("Обновлять автоматически", 15, kBright)).cursor(Cursor::Hand);
+            const bool on = settings.auto_update;
+            Element row = strip(12), slider = div(), knob = div();
+            slider.flex().items_center().w(px(42)).h(px(24)).px(3).rounded(12);
+            if (on) slider.justify_end().bg_gradient(rgb(kCyan), rgb(kViolet), 20);
+            else slider.bg(rgba(0xA9B8FF, 60));
+            slider.child(knob.w(px(18)).h(px(18)).rounded(9).bg(rgb(on ? kInk : kText)));
+            row.w(px(kInner)).px(14).py(12).rounded(13).bg(rgba(0xA9B8FF, 18)).border(1, rgba(0xA9B8FF, 30));
+            on_hover(row, [](Style& s) { s.bg = rgba(0xA9B8FF, 40); });
+            row.child(strong("Обновлять автоматически", 14, kBright)).child(spacer()).child(slider).cursor(Cursor::Hand);
             row.on_click([this] { set_auto_update(!settings.auto_update); });
             c.child(row);
             paragraph("Программа сама скачивает новую версию с GitHub и ставит её, когда вы закрываете окно. "
                       "О вас и ваших файлах она ничего не отправляет. Если выключить, в сеть она не ходит.", kDim);
             paragraph(update_text(), updating.step == Updating::Step::Failed ? kWarn : kText);
+            r.child(button(nullptr, "Закрыть (Esc)", Look::Quiet, [this] { close_settings(); }));
             if (updating.step == Updating::Step::Ready)
-                r.child(button("Обновить сейчас", Look::Main, [this] { update_now(); }));
+                r.child(button(icons::kDownload, "Обновить сейчас", Look::Main, [this] { update_now(); }));
             else if (!find_later.pending() && !download_later.pending())
-                r.child(button("Проверить обновления", Look::Main, [this] { check_updates(); }));
-        } else {
-            c.child(label("Версия " DISKCITY_VERSION ", без установки", 14, kText));
-            paragraph("Эта копия сама не обновляется и в сеть не ходит. Новую версию можно скачать на странице релизов. "
-                      "В Windows там же есть установщик: с ним программа обновляется сама.", kDim);
+                r.child(button(icons::kRefresh, "Проверить", Look::Main, [this] { check_updates(); }));
+            c.child(r);
+            return c;
         }
-        r.child(button("Страница релизов", Look::Quiet, [this] {
-            if (shell_later.pending()) return;
-            shell_later = dc::Later<bool>::run([] { return dc::platform::open_releases(); });
-            poll();
-        }));
-        r.child(button("Закрыть (Esc)", Look::Quiet, [this] { close_settings(); }));
-        c.child(r);
+        c.child(label("Версия " DISKCITY_VERSION ", без установки", 14, kText));
+        paragraph("Эта копия сама не обновляется и в сеть не ходит. Новую версию можно скачать на странице релизов. "
+                  "В Windows там же есть установщик: с ним программа обновляется сама.", kDim);
+        c.child(r.child(button(nullptr, "Закрыть (Esc)", Look::Main, [this] { close_settings(); })));
         return c;
     }
 
     // Затемняет город и не пропускает к нему мышь.
     Element modal_layer(Element&& content) {
         Element layer = centered(std::move(content));
-        layer.bg(rgba(0x05070F, 150)).ignore_drag().cursor(Cursor::Arrow);
+        layer.index(1).bg(rgba(0x05060F, 165)).ignore_drag().cursor(Cursor::Arrow);
         layer.on_click([] {}).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
         return layer;
     }
@@ -1879,12 +2041,32 @@ struct View {
         return true;
     }
 
+    // Шрифты, значок и заголовок окна. Без папки assets всё работает, только проще на вид.
+    void dress_up() {
+        const std::string folder = dc::platform::app_folder() + "assets/";
+        for (const char* font : {"Unbounded-SemiBold.ttf", "Inter-SemiBold.ttf"})
+            if (!txt::api::load_font_file(folder + font)) std::fprintf(stderr, "assets: no %s\n", font);
+        std::string problem;
+        if (desktop::load_png_bitmap_file(folder + "logo.png", logo, &problem)) {
+#if !defined(_WIN32) // в Windows значок берётся из самой программы
+            desktop::AppIcon icon;
+            for (const int size : {32, 64, 128})
+                if (auto small = desktop::resize_icon_bitmap(logo, size); small.valid()) icon.bitmaps.push_back(std::move(small));
+            ui->set_window_icon(icon);
+#endif
+        } else {
+            std::fprintf(stderr, "assets: %s\n", problem.c_str());
+        }
+        dc::platform::style_window();
+    }
+
     Element build(Ui& host) {
         if (!ui) {
             ui = &host;
             host.add_global_key_handler([this](const GlobalKeyEvent& e) {
                 return KeyResult{.handled = e.pressed() && key(e.key, e.ctrl())};
             });
+            dress_up();
             start_updates();
             if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
             else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path));
@@ -1922,8 +2104,8 @@ struct View {
             root.child(modal_layer(settings_card()));
             return root;
         }
-        if (screen == Screen::Start) root.child(centered(start_card()));
-        if (screen == Screen::Loading) root.child(centered(loading_card()));
+        if (screen == Screen::Start) root.child(start_page(start_card()));
+        if (screen == Screen::Loading) root.child(start_page(loading_card()));
         if (screen == Screen::City) {
             if (panels) root.child(summary_card()).child(search_card()).child(legend());
             else root.child(panels_pill());
@@ -1992,6 +2174,7 @@ int main(int argc, char** argv) {
     window.width = 1280;
     window.height = 800;
     window.vsync = options.vsync;
+    window.size_limits = {1000, 640, 0, 0}; // меньше панели налезают друг на друга
     const int code = App::run(window, Theme::dark(), [&view](Ui& ui) { return view.build(ui); });
     surface->set_repaint_callback({});
     if (code != 0) {

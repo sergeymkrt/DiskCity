@@ -1,0 +1,2 @@
+// GLFW_ICON: GLFW looks this name up for the window, Explorer shows the same icon.
+GLFW_ICON ICON "DiskCity.ico"
