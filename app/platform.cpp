@@ -30,8 +30,8 @@ void init_process() {
         std::error_code ec;
         const auto dir = std::filesystem::path(base) / L"DiskCity";
         std::filesystem::create_directories(dir, ec);
-        FILE* f = nullptr;
-        if (_wfreopen_s(&f, (dir / L"log.txt").c_str(), L"w", stderr) == 0 && f)
+        // Не _wfreopen_s: она не даёт читать журнал, пока программа работает.
+        if (FILE* f = _wfreopen((dir / L"log.txt").c_str(), L"w", stderr))
             setvbuf(f, nullptr, _IONBF, 0);
     }
     CoTaskMemFree(base);
