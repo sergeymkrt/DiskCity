@@ -76,6 +76,25 @@ static void cloud(const fs::path& root) {
         std::printf("SKIP cloud test: CfCreatePlaceholders 0x%08lx, %lu\n", (unsigned long)hr, done);
     } else {
         write(root / L"обычный.txt", 100);
+        for (int mode = 0; mode < 3; ++mode) {
+            using SetMode = char(NTAPI*)(char);
+            const auto set = reinterpret_cast<SetMode>(reinterpret_cast<void*>(
+                GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlSetThreadPlaceholderCompatibilityMode")));
+            const int was = set ? set(char(mode)) : -9;
+            WIN32_FIND_DATAW d{};
+            const HANDLE h = FindFirstFileW((root / L"папка").c_str(), &d);
+            if (h != INVALID_HANDLE_VALUE) FindClose(h);
+            const HANDLE o = CreateFileW((root / L"папка").c_str(), FILE_LIST_DIRECTORY, 7, nullptr, OPEN_EXISTING,
+                                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            const DWORD opened = o == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+            FILE_ATTRIBUTE_TAG_INFO tag{};
+            GetFileInformationByHandleEx(o, FileAttributeTagInfo, &tag, sizeof tag);
+            alignas(8) char buf[4096];
+            const DWORD listed = GetFileInformationByHandleEx(o, FileFullDirectoryInfo, buf, sizeof buf) ? 0 : GetLastError();
+            if (o != INVALID_HANDLE_VALUE) CloseHandle(o);
+            std::printf("   mode %d (was %d): entry 0x%lx tag 0x%lx, open %lu, handle 0x%lx tag 0x%lx, list %lu\n",
+                        mode, was, d.dwFileAttributes, d.dwReserved0, opened, tag.FileAttributes, tag.ReparseTag, listed);
+        }
         Scan scan(root.u16string(), make_windows_reader());
         check(wait_for(scan, 30) == ScanState::Done, "cloud folder is scanned without the cloud");
         const ScanProgress p = scan.progress();
