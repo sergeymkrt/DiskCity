@@ -1,0 +1,14 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 041a578..4ebc6d5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1052,8 +1052,7 @@ endif()
+ target_link_libraries(bamboo PRIVATE bamboo_vterm)
+ 
+ # Google Fonts fetching (src/text/font_fetcher.cpp); optional at runtime.
+-find_package(OpenSSL QUIET)
+-if(OpenSSL_FOUND)
++if(FALSE) # DiskCity: no network code and no OpenSSL DLLs
+     target_link_libraries(bamboo PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+     target_compile_definitions(bamboo PRIVATE BAMBOO_HAVE_OPENSSL=1)
+ endif()
