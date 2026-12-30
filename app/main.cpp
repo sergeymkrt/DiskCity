@@ -28,7 +28,7 @@ using namespace diskcity::widgets;
 namespace {
 
 constexpr int kRight = 1, kMiddle = 2;           // номера кнопок GLFW
-constexpr int kEscape = 256, kBackspace = 259, kDelete = 261, kHome = 268, kF5 = 294; // клавиши GLFW
+constexpr int kEscape = 256, kTab = 258, kBackspace = 259, kDelete = 261, kHome = 268, kF1 = 290, kF5 = 294; // клавиши GLFW
 constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
 constexpr float kPoll = 0.1f, kPollSoon = 0.02f; // как часто спрашивать фоновые потоки
@@ -87,6 +87,9 @@ struct View {
     // Переход в другую папку: город для неё строится в фоне.
     dc::Later<dc::Town> town_later;
     dc::NodeId go_after = dc::kNoNode; // к чему лететь, когда город построится
+
+    // Что из панелей спрятано
+    bool panels = true, list_open = true, help = false;
 
     // Поиск
     std::string query;
@@ -852,18 +855,30 @@ struct View {
         Element c = card();
         c.absolute().top(16).left(16).max_w(px(560));
         c.child(breadcrumbs());
-        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 13, kDim));
-        if (const auto n = scan.denied + scan.failed)
-            c.child(label("Не удалось прочитать папок: " + dc::grouped(n), 12, kDim));
+        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 14, kText));
+        std::string left_out; // что не вошло в размер
+        if (const auto n = scan.denied + scan.failed) left_out = "Не прочитано: " + dc::folders_count(n);
         if (const auto n = scan.cloud_files)
-            c.child(label("Только в облаке, без размера: " + dc::files_count(n), 12, kDim));
+            left_out += (left_out.empty() ? "Только в облаке: " : "  ·  только в облаке: ") + dc::files_count(n);
+        if (!left_out.empty()) c.child(label(left_out, 12, kDim));
         Element r = strip();
         if (city->town.root != tree().root()) r.child(button("Вверх", Look::Quiet, [this] { go_up(); }));
-        r.child(button("Весь город", Look::Quiet, [this] { fly(home); }));
+        r.child(button("Общий вид", Look::Quiet, [this] { fly(home); }));
         r.child(button("Обновить", Look::Quiet, [this] { rescan(); }));
         r.child(button("Другая папка", Look::Quiet, [this] { show_start(); }));
         c.child(r);
         return c;
+    }
+
+    // Где лежит файл, считая от папки, в которой мы сейчас.
+    std::string place_of(dc::NodeId folder) const {
+        const dc::NodeId here = city->town.root;
+        if (folder == here) return "прямо в этой папке";
+        const std::u16string path = tree().path(folder);
+        if (!tree().inside(folder, here)) return dc::utf8(path);
+        std::size_t skip = tree().path(here).size();
+        while (skip < path.size() && (path[skip] == u'\\' || path[skip] == u'/')) ++skip;
+        return dc::utf8(path.substr(skip));
     }
 
     // Файл или папка в списке. Щелчок ведёт к ним камеру.
@@ -877,18 +892,18 @@ struct View {
         dot.w(px(10)).h(px(10)).rounded(n.directory ? 5 : 3);
         dot.bg(n.directory ? rgb(kDim) : rgb(dc::type_color(n.type)));
         Element names = div();
-        const float text = width - 12 - 10 - 72 - 16;
+        const float text = width - 12 - 10 - 66 - 16;
         names.flex_col().gap(1).w(px(text));
-        names.child(line(dc::utf8(tree().name(id)), 13, kBright, text));
-        if (with_path) names.child(line(dc::utf8(tree().path(n.parent)), 11, kDim, text));
-        Element size = label(n.cloud ? "в облаке" : dc::human(n.size), 12, kText);
-        size.w(px(72)).text_align(TextAlign::End);
+        names.child(line(short_name(dc::utf8(tree().name(id)), 14, text), 14, kBright, text));
+        if (with_path) names.child(line(path_tail(place_of(n.parent), 12, text), 12, kDim, text));
+        Element size = label(n.cloud ? "в облаке" : dc::human(n.size), 13, kText);
+        size.w(px(66)).text_align(TextAlign::End);
         r.child(dot).child(names).child(size);
         return r;
     }
 
     Element search_card() {
-        constexpr float kInner = 312;
+        constexpr float kInner = 360;
         Element c = card();
         c.absolute().top(16).right(16).px(12).py(12);
         field::InputProps p;
@@ -925,7 +940,7 @@ struct View {
         const std::vector<dc::NodeId>& items = query.empty() ? city->town.largest : found.best;
         std::string title;
         if (query.empty()) {
-            title = city->town.root == tree().root() ? "Самые большие файлы" : "Самые большие файлы в этой папке";
+            title = city->town.root == tree().root() ? "Самые большие файлы" : "Самые большие в этой папке";
         } else if (found_for.empty()) {
             title = "Ищу…";
         } else if (found.files + found.folders == 0) {
@@ -936,10 +951,22 @@ struct View {
             if (found.files + found.folders > items.size())
                 title += "\nПоказаны самые большие: " + std::to_string(items.size());
         }
-        c.child(label(title, 12, kDim));
+        const bool open = list_open || !query.empty();
+        Element head = strip();
+        Element caption = label(title, 13, kDim);
+        caption.w(px(query.empty() ? kInner - 96 : kInner));
+        head.child(caption);
+        if (query.empty()) {
+            Element fold = div();
+            fold.w(px(88)).flex().justify_end();
+            fold.child(button(open ? "Свернуть" : "Показать", Look::Quiet, [this] { toggle(list_open); }));
+            head.child(fold);
+        }
+        c.child(head);
+        if (!open) return c;
         Element list = div();
         list.flex_col().gap(2).w(px(kInner));
-        list.max_h(px(std::max(120.0f, area.h - 290)));
+        list.max_h(px(std::max(120.0f, area.h - (help ? 470 : 224))));
         list.scroll_enabled(true).scroll_key("list");
         list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         for (const dc::NodeId id : items)
@@ -948,34 +975,66 @@ struct View {
         return c;
     }
 
+    void toggle(bool& what) {
+        what = !what;
+        refresh();
+    }
+
+    // Когда панели спрятаны, остаётся только способ их вернуть.
+    Element panels_pill() {
+        Element c = div();
+        c.absolute().bottom(16).right(16).ignore_drag().on_hover_move([](float, float) {});
+        c.child(button("Показать панели (Tab)", Look::Quiet, [this] { toggle(panels); }));
+        return c;
+    }
+
     Element legend() {
         Element c = card();
         c.absolute().bottom(16).right(16).gap(6).px(14).py(10);
         Element types = strip(14);
-        for (int i = 0; i < dc::kFileTypeCount; ++i) {
+        // В узком окне цвета не помещаются рядом с карточкой файла.
+        const bool colors = help || !selected || area.w > 1020;
+        for (int i = 0; colors && i < dc::kFileTypeCount; ++i) {
             const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
             Element item = strip(6), dot = div();
             dot.w(px(10)).h(px(10)).rounded(3).bg(rgb(dc::type_color(type)));
             item.child(dot).child(label(dc::type_name(type), 12, kText));
             types.child(item);
         }
+        types.child(button(help ? "Скрыть (F1)" : "Управление", Look::Quiet, [this] { toggle(help); }));
+        if (help) {
+            const std::pair<const char*, const char*> rows[] = {
+                {"Щелчок", "выбрать здание или район"},
+                {"Двойной щелчок", "войти в папку, подлететь к файлу"},
+                {"Левая кнопка", "тянуть город"},
+                {"Правая кнопка", "вращать"},
+                {"Колесо", "ближе и дальше"},
+                {"WASD, Q и E", "движение и поворот, с Shift быстрее"},
+                {"Home", "общий вид"},
+                {"Backspace", "на папку выше"},
+                {"Tab", "спрятать или вернуть панели"},
+            };
+            c.child(label("Чем свежее файл, тем ярче здание.", 13, kText));
+            for (const auto& [what, does] : rows) {
+                Element row = strip(0);
+                row.child(line(what, 13, kBright, 130)).child(label(does, 13, kDim));
+                c.child(row);
+            }
+            Element meter = label(status, 12, kDim);
+            meter.key("status").w(px(400));
+            c.child(meter);
+        }
         c.child(types);
-        c.child(label("Чем свежее файл, тем ярче здание. Двойной щелчок: войти в папку", 11, kDim));
-        c.child(label("WASD: движение, с Shift быстрее  ·  Q и E: поворот", 11, kDim));
-        Element meter = label(status, 11, kDim);
-        meter.key("status").w(px(400));
-        c.child(meter);
         return c;
     }
 
     struct Facts {
-        std::string title, line, path;
+        std::string title, line;
     };
     Facts facts(Target t) const {
         Facts f;
         if (!t) return f;
         const dc::Node& n = tree()[t.node];
-        f.path = dc::wrapped_path(tree().path(t.node), 56);
         if (t.group) {
             std::uint64_t size = 0, files = 0;
             const dc::City& c = model().city;
@@ -1008,9 +1067,8 @@ struct View {
         else c.left(mouse_x + 16);
         if (mouse_y > area.h - 90) c.bottom(area.h - mouse_y + 10);
         else c.top(mouse_y + 18);
-        Element title = label(f.title, 14, kBright);
-        title.max_w(px(396)).ellipsis();
-        c.child(title).child(label(f.line, 12, kDim));
+        Element title = label(short_name(f.title, 14, 392), 14, kBright);
+        c.child(title).child(label(f.line, 13, kDim));
         return c;
     }
 
@@ -1021,8 +1079,8 @@ struct View {
         Element c = card();
         c.w(px(440));
         Element top = strip();
-        top.child(line(f.title, 16, kBright, 366)).child(button("×", Look::Quiet, [this] { select({}); }));
-        Element path = label(f.path, 12, kDim);
+        top.child(line(short_name(f.title, 16, 366), 16, kBright, 366)).child(button("×", Look::Quiet, [this] { select({}); }));
+        Element path = label(wrapped(dc::utf8(tree().path(selected.node)), 13, 404, 6), 13, kDim);
         path.w(px(408));
         c.child(top).child(label(f.line, 13, kText)).child(path);
         const bool own = selected.group || model().locate(tree(), selected.node).own;
@@ -1030,16 +1088,16 @@ struct View {
             c.child(label("Мелкий файл: стоит внутри здания «Ещё N файлов».", 12, kDim));
         for (const dc::NodeId id : group_items) c.child(item_row(id, 408, false));
         Element r = strip();
-        r.wrap();
+        r.w(px(408));
         if (folder && selected.node != city->town.root)
             r.child(button("Войти", Look::Main, [this] { enter(selected.node); }));
         if (!folder && n.parent != city->town.root)
             r.child(button("Войти в папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
-        if (selected_box != dc::kNoBox)
+        if (folder && selected_box != dc::kNoBox) // к файлу ведёт двойной щелчок
             r.child(button("Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
         if (!city->disk->demo)
             r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(selected.node); }));
-        if (!folder && can_remove()) r.child(button("В корзину", Look::Danger, [this] { ask_removal(); }));
+        if (!folder && can_remove()) r.child(spacer()).child(button("В корзину", Look::Danger, [this] { ask_removal(); }));
         c.child(r);
         return c;
     }
@@ -1047,8 +1105,7 @@ struct View {
     Element notice_card() {
         Element c = card();
         c.w(px(440));
-        // Строки делим сами: у переноса BambouI здесь теряется отступ до кнопки.
-        c.child(label(dc::wrapped_path(dc::utf16(notice), 54, 0), 13, kBright));
+        c.child(label(wrapped(notice, 14, 404), 14, kBright));
         Element r = strip();
         if (notice_bin && dc::platform::can_trash())
             r.child(button("Открыть корзину", Look::Quiet, [this] { open_trash(); }));
@@ -1069,14 +1126,14 @@ struct View {
         c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
         c.child(label(refused ? "Файл не удалён" : "Переместить файл в корзину?", 20, kBright));
         // Путь целиком: человек должен видеть, что именно удаляет.
-        Element path = label(dc::wrapped_path(k.path, 66, 0), 13, kText), box = div();
+        Element path = label(wrapped(dc::utf8(k.path), 14, kInner - 16), 14, kText), box = div();
         path.w(px(kInner - 12));
         box.flex_col().w(px(kInner)).max_h(px(180)).scroll_enabled(true).scroll_key("removal path");
         box.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         box.child(path);
         c.child(box);
         const auto paragraph = [&](const std::string& s, std::uint32_t color) {
-            Element e = label(s, 13, color);
+            Element e = label(wrapped(s, 14, kInner - 4), 14, color);
             e.w(px(kInner));
             c.child(e);
         };
@@ -1128,6 +1185,7 @@ struct View {
         if (screen == Screen::Loading && code == kEscape) return cancel_loading(), true;
         if (screen == Screen::Start && code == kEscape && city) return back_to_city(), true;
         if (screen != Screen::City) return false;
+        if (ctrl && code == 'F') panels = true, refresh();
         if (ctrl && code == 'F') return ui->focus_edit(field_name()), true;
         if (typing() || ctrl) return false; // Esc в поле ловит on_escape
         switch (code) {
@@ -1136,6 +1194,8 @@ struct View {
             else if (!query.empty()) clear_search(), refresh();
             else return false;
             return true;
+        case kTab: toggle(panels); return true;
+        case kF1: panels = true, toggle(help); return true;
         case kHome: fly(home); return true;
         case kBackspace: go_up(); return true;
         case kDelete: ask_removal(); return true;
@@ -1167,7 +1227,10 @@ struct View {
         world.custom_paint(surface);
         world.cursor(Cursor::Arrow);
         world.on_layout([this](Rect r) {
+            const bool resized = r.w != area.w || r.h != area.h;
             area = r;
+            // Высота списка и место для подписей зависят от окна.
+            if (resized) ui->schedule_after(0.0f, [this] { refresh(); });
             surface->resize(std::uint32_t(r.w + 0.5f), std::uint32_t(r.h + 0.5f));
         });
         if (screen == Screen::City) bind_mouse(world);
@@ -1183,11 +1246,12 @@ struct View {
         if (screen == Screen::Start) root.child(centered(start_card()));
         if (screen == Screen::Loading) root.child(centered(loading_card()));
         if (screen == Screen::City) {
-            root.child(summary_card()).child(search_card()).child(legend());
+            if (panels) root.child(summary_card()).child(search_card()).child(legend());
+            else root.child(panels_pill());
             Element corner = div(); // сообщение, под ним карточка
             corner.absolute().bottom(16).left(16).flex_col().gap(10);
             if (!notice.empty()) corner.child(notice_card());
-            if (selected) corner.child(selection_card());
+            if (selected && panels) corner.child(selection_card());
             root.child(corner);
             if (hovered != dc::kNoBox && !removal) root.child(tooltip());
             if (removal) root.child(removal_layer());
