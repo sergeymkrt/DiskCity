@@ -1033,8 +1033,8 @@ struct View {
         r.wrap();
         if (folder && selected.node != city->town.root)
             r.child(button("Войти", Look::Main, [this] { enter(selected.node); }));
-        if (!folder && !own && n.parent != city->town.root)
-            r.child(button("Войти в его папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
+        if (!folder && n.parent != city->town.root)
+            r.child(button("Войти в папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
         if (selected_box != dc::kNoBox)
             r.child(button("Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
         if (!city->disk->demo)

@@ -110,8 +110,8 @@ int main() {
         write(L"\\\\?\\" + f.wstring(), "deep");
         check(ask(f).refusal == R::PathTooLong && there(f), "path over 260 characters is refused, not erased");
         // Почти предельная длина ещё годится. Длиннее Windows стёрла бы файл молча.
-        for (const std::size_t length : {247, 248, 255, 256, 259}) {
-            fs::path p = base;
+        for (const std::size_t length : {247, 255, 258, 259, 260}) {
+            fs::path p = fs::canonical(base); // без коротких имён вида RUNNER~1
             while (p.wstring().size() + 60 < length) p /= std::wstring(40, L'п');
             fs::create_directories(p);
             p /= std::wstring(length - p.wstring().size() - 1, L'к');
@@ -119,7 +119,7 @@ int main() {
             const TrashResult r = move_to_trash(ask(p));
             std::printf("   length %zu: %d, %d\n", length, int(r.state), int(r.refusal));
             check(p.wstring().size() == length, "test path has the right length");
-            if (length <= 255) check(r.state == S::Moved, "path just under the limit goes to the bin");
+            if (length < 260) check(r.state == S::Moved, "path just under the limit goes to the bin");
             else check(r.refusal == R::PathTooLong && there(p), "a longer one stays");
         }
     }
