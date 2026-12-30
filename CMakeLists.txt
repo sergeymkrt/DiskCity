@@ -18,6 +18,39 @@ else()
     add_compile_options(-Wall -Wextra)
 endif()
 
+enable_testing()
+
+# core: сканер, дерево, раскладка. Не знает ни про окно, ни про BambouI.
+find_package(Threads REQUIRED)
+add_library(diskcity_core STATIC core/src/tree.cpp core/src/file_type.cpp
+            core/src/scanner.cpp core/src/layout.cpp)
+target_include_directories(diskcity_core PUBLIC core/include)
+target_link_libraries(diskcity_core PUBLIC Threads::Threads)
+if(WIN32)
+    target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp)
+endif()
+
+foreach(name scanner layout)
+    add_executable(${name}_test tests/${name}_test.cpp)
+    target_link_libraries(${name}_test PRIVATE diskcity_core)
+    add_test(NAME ${name} COMMAND ${name}_test)
+endforeach()
+
+if(WIN32)
+    add_executable(windows_test tests/windows_test.cpp)
+    target_link_libraries(windows_test PRIVATE diskcity_core CldApi)
+    add_test(NAME windows COMMAND windows_test)
+
+    # Проверочная программа этапа 1.
+    add_executable(DiskCityScan scan_tool/main.cpp scan_tool/plan.cpp app/DiskCity.manifest)
+    target_link_libraries(DiskCityScan PRIVATE diskcity_core shell32 ole32)
+endif()
+
+option(DISKCITY_CORE_ONLY "Собрать только core и его тесты" OFF)
+if(DISKCITY_CORE_ONLY)
+    return()
+endif()
+
 if(NOT EXISTS "${BAMBOUI_DIR}/include/bamboo/bamboo.hpp")
     message(FATAL_ERROR "BAMBOUI_DIR не указывает на установленный BambouI: '${BAMBOUI_DIR}'")
 endif()
@@ -42,7 +75,6 @@ if(MSVC)
     target_link_options(DiskCity PRIVATE /ENTRY:mainCRTStartup)
 endif()
 
-enable_testing()
 add_executable(camera_test tests/camera_test.cpp)
 target_include_directories(camera_test PRIVATE scene/include)
 add_test(NAME camera COMMAND camera_test)
