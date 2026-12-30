@@ -33,7 +33,7 @@ function Test-City([string]$name, [string]$what) {
     # Ждём, пока город появится: замеры кадров пишутся в журнал.
     $until = (Get-Date).AddMinutes(4)
     while (-not $p.HasExited -and (Get-Date) -lt $until -and
-           -not (Select-String -Path $log -Pattern "fps" -Quiet -ErrorAction SilentlyContinue)) { Start-Sleep 1 }
+           -not ((Test-Path $log) -and (Get-Content $log -ErrorAction SilentlyContinue | Out-String) -match "fps")) { Start-Sleep 1 }
     Start-Sleep 4
     try { Save-Screen "$Shots/city-$name.png" } catch { Write-Warning "Снимок не вышел: $_" }
     if (-not $p.WaitForExit(40000)) {
