@@ -63,6 +63,8 @@ public:
     // Файл удалён с диска. Узел остаётся на месте, чтобы город не перемешался.
     // Возвращает false, если это папка или файл уже удалён.
     bool remove_file(NodeId id);
+    // То же для папки со всем содержимым или одного файла. Возвращает число файлов.
+    std::size_t remove_all(NodeId id);
 
     NodeId root() const { return 0; }
     std::size_t size() const { return nodes_.size(); }

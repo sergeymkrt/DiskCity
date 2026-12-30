@@ -175,6 +175,7 @@ TrashCheck check_trash(const std::u16string& path) { return diskcity::check_tras
 TrashResult move_to_trash(const TrashCheck& check) { return diskcity::move_to_trash(check); }
 const char* show_in_folder_label() { return "Показать в проводнике"; }
 bool show_in_folder(const std::u16string& path) { return show_in_explorer(path); }
+std::shared_ptr<Mover> bin_mover() { return make_bin_mover(); }
 bool open_trash() { return open_recycle_bin(); }
 
 bool installed() {

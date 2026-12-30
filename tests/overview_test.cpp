@@ -91,6 +91,14 @@ void windows() {
         {me + u"Downloads\\фильм 2.mkv.crdownload", 90 * kMb},
         {me + u"Documents\\Cache\\важное.docx", 3 * kMb, 7},
         {me + u"Documents\\Setup.exe", 4 * kMb},
+        {me + u"Downloads\\Executables\\tool.msi", 6 * kMb},
+        {me + u"Downloads\\Программа\\app.exe", 6 * kMb},
+        {u"ProgramData\\NVIDIA Corporation\\NVIDIA app\\UpdateFramework\\ota-artifacts\\d.exe", 50 * kMb},
+        {u"ProgramData\\Ubisoft\\Ubisoft Game Launcher\\patch\\p", 45 * kMb},
+        {me + u"AppData\\Roaming\\Vortex\\downloads\\игра\\мод.zip", 35 * kMb},
+        {u"Проект\\patch\\p", 9 * kMb},
+        {local + u"Rockstar Games\\Игра\\CrashLogs\\l", 20 * kMb},
+        {local + u"NuGet\\v3-cache\\n", 10 * kMb},
         {me + u"code\\site\\node_modules\\lib\\node_modules\\x.js", 25 * kMb},
         {u"Games\\steamapps\\common\\Игра\\data.bin", 5000 * kMb, 8},
         {u"Games\\steamapps\\shadercache\\1\\s", 15 * kMb},
@@ -113,11 +121,15 @@ void windows() {
     check(only(JunkKind::Updates, {u"C:\\Windows\\SoftwareDistribution\\Download", u"C:\\Windows.old"}), "windows updates");
     check(only(JunkKind::Browser, {c + local + u"Google\\Chrome\\User Data\\Default\\Cache"}), "browser cache, not bookmarks");
     check(only(JunkKind::Apps, {c + local + u"Программа\\Cache"}), "cache of a program");
-    check(only(JunkKind::Packages, {c + me + u"code\\site\\node_modules", c + local + u"npm-cache"}),
+    check(only(JunkKind::Packages, {c + me + u"code\\site\\node_modules", c + local + u"npm-cache", c + local + u"NuGet\\v3-cache"}),
           "packages: a nested folder is not counted twice, modules of an installed program are not junk");
-    check(only(JunkKind::Installers, {c + me + u"Downloads\\Setup.EXE"}), "installers only in Downloads");
+    check(only(JunkKind::Installers, {c + me + u"Downloads\\Setup.EXE", c + me + u"Downloads\\Executables\\tool.msi"}),
+          "installers only in Downloads, not programs unpacked there");
     check(only(JunkKind::Leftovers, {c + me + u"Downloads\\фильм 2.mkv.crdownload"}), "unfinished downloads");
-    check(only(JunkKind::Dumps, {c + local + u"CrashDumps"}), "crash dumps");
+    check(only(JunkKind::Dumps, {c + local + u"CrashDumps", c + local + u"Rockstar Games\\Игра\\CrashLogs"}), "crash dumps and logs of games");
+    check(only(JunkKind::Launchers, {u"C:\\ProgramData\\NVIDIA Corporation\\NVIDIA app\\UpdateFramework\\ota-artifacts",
+                                     u"C:\\ProgramData\\Ubisoft\\Ubisoft Game Launcher\\patch", c + me + u"AppData\\Roaming\\Vortex\\downloads"}),
+          "driver, launcher and mod downloads; an ordinary folder named patch is left alone");
     check(only(JunkKind::Graphics, {u"C:\\Games\\steamapps\\shadercache"}), "shader cache");
     check(std::is_sorted(o.junk.begin(), o.junk.end(), [](const Junk& a, const Junk& b) { return a.bytes > b.bytes; }),
           "biggest kind comes first");

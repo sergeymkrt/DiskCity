@@ -85,6 +85,19 @@ bool Tree::remove_file(NodeId id) {
     return true;
 }
 
+std::size_t Tree::remove_all(NodeId id) {
+    std::size_t count = 0;
+    std::vector<NodeId> left{id};
+    while (!left.empty()) {
+        const NodeId at = left.back();
+        left.pop_back();
+        if (nodes_[at].directory)
+            for (std::uint32_t k = 0; k < nodes_[at].child_count; ++k) left.push_back(nodes_[at].first_child + k);
+        else count += remove_file(at);
+    }
+    return count;
+}
+
 std::u16string Tree::path(NodeId id) const {
     std::vector<NodeId> chain;
     std::size_t length = 0;

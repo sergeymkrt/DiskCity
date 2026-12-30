@@ -74,9 +74,16 @@ std::optional<JunkKind> kind_of_folder(std::span<const std::u16string> path, boo
             tail(path, {u"windows", u"livekernelreports"}) || tail(path, {u"programdata", u"microsoft", u"windows", u"wer"}))
             return JunkKind::Dumps;
         if (tail(path, {u"appdata", u"local", u"d3dscache"}) || tail(path, {u"nvidia", u"dxcache"}) ||
-            tail(path, {u"nvidia", u"glcache"}) || tail(path, {u"amd", u"dxcache"}) || tail(path, {u"amd", u"dxccache"}))
+            tail(path, {u"nvidia", u"glcache"}) || tail(path, {u"amd", u"dxcache"}) || tail(path, {u"amd", u"dxccache"}) ||
+            tail(path, {u"appdata", u"local", u"star citizen"}))
             return JunkKind::Graphics;
+        if ((name == u"ota-artifacts" && passes(path, {u"nvidia corporation"})) ||
+            (name == u"patch" && passes(path, {u"ubisoft game launcher"})) ||
+            tail(path, {u"appdata", u"roaming", u"vortex", u"downloads"}))
+            return JunkKind::Launchers;
         if (passes(path, {u"appdata"})) {
+            if (one_of(name, {u"crashlogs", u"crashdumps", u"crashreports", u"crash reports"})) return JunkKind::Dumps;
+            if (tail(path, {u"nuget", u"v3-cache"}) || tail(path, {u"nuget", u"http-cache"})) return JunkKind::Packages;
             if (name == u"npm-cache" || tail(path, {u"pip", u"cache"}) || tail(path, {u"yarn", u"cache"})) return JunkKind::Packages;
             if (one_of(name, {u"cache", u"cache2", u"code cache", u"gpucache", u"cacheddata", u"cachestorage"}))
                 return is_browser(path) ? JunkKind::Browser : JunkKind::Apps;
@@ -93,13 +100,15 @@ std::optional<JunkKind> kind_of_folder(std::span<const std::u16string> path, boo
     return std::nullopt;
 }
 
-std::optional<JunkKind> kind_of_file(const Node& n, View name, View folder) {
+std::optional<JunkKind> kind_of_file(const Node& n, View name, std::span<const std::u16string> folder) {
     const auto dot = name.rfind(u'.');
     if (n.size < kSmallLeftover || dot == name.npos || name.size() - dot > 12) return std::nullopt;
     const std::u16string ext = folded(name.substr(dot + 1));
     if (one_of(ext, {u"tmp", u"crdownload", u"part", u"partial", u"opdownload"})) return JunkKind::Leftovers;
     if (one_of(ext, {u"dmp", u"mdmp"})) return JunkKind::Dumps;
-    if (one_of(folder, {u"downloads", u"загрузки"}) &&
+    // Установщики часто раскладывают по подпапке Executables.
+    if (!folder.empty() && folder.back() == u"executables") folder = folder.first(folder.size() - 1);
+    if (!folder.empty() && one_of(folder.back(), {u"downloads", u"загрузки"}) &&
         one_of(ext, {u"exe", u"msi", u"msix", u"iso", u"deb", u"rpm", u"appimage"}))
         return JunkKind::Installers;
     return std::nullopt;
@@ -226,7 +235,7 @@ Overview make_overview(const Tree& tree, NodeId folder, std::span<const NodeId> 
                 for (std::size_t y = 0; y < kOldYears.size(); ++y)
                     if (n.mtime < now - std::int64_t(kOldYears[y]) * 31556952) count(out.old[y], old[y]);
             if (!next.system && !next.junk)
-                if (const auto kind = kind_of_file(n, tree.name(id), parts.empty() ? View{} : View(parts.back()))) add_junk(*kind, id);
+                if (const auto kind = kind_of_file(n, tree.name(id), parts)) add_junk(*kind, id);
         }
     }
     for (Best& b : types) b.finish();
@@ -250,6 +259,7 @@ const char* junk_title(JunkKind kind) {
     case JunkKind::Apps: return "Кэш программ";
     case JunkKind::Graphics: return "Кэш видеокарты и игр";
     case JunkKind::Packages: return "Пакеты для разработки";
+    case JunkKind::Launchers: return "Загрузки драйверов, лаунчеров и модов";
     case JunkKind::Installers: return "Установщики в «Загрузках»";
     case JunkKind::Leftovers: return "Временные и недокачанные файлы";
     case JunkKind::Dumps: return "Отчёты о сбоях";
@@ -270,6 +280,9 @@ std::string junk_advice(JunkKind kind, bool linux_paths) {
     case JunkKind::Apps: return "Чистить в настройках самой программы, когда она закрыта. Там могут быть и файлы, скачанные для работы без сети.";
     case JunkKind::Graphics: return "Создаётся заново сам. После очистки игры первое время могут подтормаживать.";
     case JunkKind::Packages: return "Скачаются заново при следующей сборке проекта.";
+    case JunkKind::Launchers:
+        return "Остаются после обновлений NVIDIA и Ubisoft и установки модов через Vortex. Сначала закройте эти программы. Без "
+               "архива мод придётся скачать заново, чтобы переустановить.";
     case JunkKind::Installers: return "Если программа уже установлена, её установщик обычно не нужен.";
     case JunkKind::Leftovers: return "Сначала проверьте, что загрузка не идёт прямо сейчас.";
     case JunkKind::Dumps: return "Нужны только тому, кто разбирается в причине сбоя.";
