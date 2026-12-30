@@ -71,6 +71,27 @@ int main() {
         else own &= b != CityModel::kNone && m.city.buildings[b].group && at != i && tree.inside(i, at), ++grouped_files;
     }
     check(near_by && own && grouped_files > 100, "every file leads to its building");
+
+    // После удаления соседи стоят на месте и выглядят так же.
+    {
+        Tree after = make_demo_tree(20000, kNow);
+        const CityModel before = make_city_model(build_city(after, after.root()), kNow);
+        const NodeId gone = after.largest_files(1)[0];
+        after.remove_file(gone);
+        const CityModel now = make_city_model(build_city(after, after.root()), kNow);
+        bool same = true, slabs = true;
+        for (std::uint32_t i = 0; i < now.city.buildings.size(); ++i) {
+            const auto& b = now.city.buildings[i];
+            if (b.group) continue;
+            const Box& x = now.boxes[now.building_box[i]];
+            const Box& y = before.boxes[before.locate(after, b.node).box];
+            same &= x.x == y.x && x.z == y.z && x.height == y.height && x.look == y.look && x.color == y.color;
+            slabs &= !(x.look & kSlab);
+        }
+        for (const auto box : now.district_box) slabs &= (now.boxes[box].look & kSlab) != 0;
+        check(same && now.city.buildings.size() < before.city.buildings.size(), "neighbours keep their look after a removal");
+        check(slabs, "only district ground is marked as a slab");
+    }
     const NodeId inner = m.city.districts[1].node;
     const CityModel part = make_city_model(build_city(tree, inner), kNow);
     check(part.locate(tree, inner).own && part.locate(tree, 0).box == kNoBox &&

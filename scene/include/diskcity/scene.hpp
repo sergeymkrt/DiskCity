@@ -28,6 +28,15 @@ DISKCITY_SCENE_API void set_camera(const Camera& camera);
 // Подсвеченные коробки: под курсором и выбранная. kNoBox, если таких нет.
 DISKCITY_SCENE_API void set_marks(std::uint32_t hovered, std::uint32_t selected);
 
+// Анимации. Их ход считает приложение, рендер только показывает.
+struct Effects {
+    float grown = 1;               // сколько города выросло из земли, 0..1
+    std::uint32_t hidden = kNoBox; // эту коробку не рисовать
+    Box ruin;                      // здание, которое рушится
+    float falling = 0;             // ход разрушения; 0 и 1: ничего не рушится
+};
+DISKCITY_SCENE_API void set_effects(const Effects& effects);
+
 struct Stats {
     std::uint64_t frames = 0;  // сколько раз сцена реально нарисована
     std::uint64_t uploads = 0; // сколько раз город отправлен в видеопамять
