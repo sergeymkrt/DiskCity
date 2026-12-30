@@ -100,21 +100,40 @@ std::u16string Tree::path(NodeId id) const {
     return out;
 }
 
-std::vector<NodeId> Tree::largest_files(std::size_t count) const {
+bool Tree::inside(NodeId id, NodeId folder) const {
+    // Родитель всегда раньше ребёнка, поэтому ниже номера папки искать нечего.
+    while (id != kNoNode && id > folder) id = nodes_[id].parent;
+    return id == folder;
+}
+
+std::vector<NodeId> Tree::largest_files(std::size_t count, NodeId folder) const {
     std::vector<NodeId> out;
     const auto bigger = [&](NodeId a, NodeId b) {
         return nodes_[a].size != nodes_[b].size ? nodes_[a].size > nodes_[b].size : a < b;
     };
+    if (count == 0 || folder >= nodes_.size()) return out;
     // Куча из count лучших, наверху самый маленький из них.
-    for (NodeId i = 0; i < nodes_.size(); ++i) {
-        if (nodes_[i].directory || nodes_[i].removed) continue;
-        if (out.size() == count) {
-            if (count == 0 || !bigger(i, out.front())) continue;
-            std::pop_heap(out.begin(), out.end(), bigger);
-            out.pop_back();
+    std::vector<NodeId> folders{folder};
+    while (!folders.empty()) {
+        const Node& dir = nodes_[folders.back()];
+        folders.pop_back();
+        for (std::uint32_t k = 0; k < dir.child_count; ++k) {
+            const NodeId i = dir.first_child + k;
+            // Папка целиком меньше худшего из лучших: внутрь можно не смотреть.
+            if (nodes_[i].removed || (out.size() == count && nodes_[i].size < nodes_[out.front()].size))
+                continue;
+            if (nodes_[i].directory) {
+                folders.push_back(i);
+                continue;
+            }
+            if (out.size() == count) {
+                if (!bigger(i, out.front())) continue;
+                std::pop_heap(out.begin(), out.end(), bigger);
+                out.pop_back();
+            }
+            out.push_back(i);
+            std::push_heap(out.begin(), out.end(), bigger);
         }
-        out.push_back(i);
-        std::push_heap(out.begin(), out.end(), bigger);
     }
     std::sort_heap(out.begin(), out.end(), bigger);
     return out;

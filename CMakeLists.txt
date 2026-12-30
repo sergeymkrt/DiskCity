@@ -23,11 +23,13 @@ enable_testing()
 # core: сканер, дерево, раскладка. Не знает ни про окно, ни про BambouI.
 find_package(Threads REQUIRED)
 add_library(diskcity_core STATIC core/src/tree.cpp core/src/file_type.cpp
-            core/src/scanner.cpp core/src/layout.cpp core/src/text.cpp)
+            core/src/scanner.cpp core/src/layout.cpp core/src/text.cpp
+            core/src/search.cpp core/src/trash.cpp)
 target_include_directories(diskcity_core PUBLIC core/include)
 target_link_libraries(diskcity_core PUBLIC Threads::Threads)
 if(WIN32)
-    target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp)
+    target_sources(diskcity_core PRIVATE core/src/windows_fs.cpp core/src/windows_trash.cpp)
+    target_link_libraries(diskcity_core PUBLIC shell32 ole32 uuid advapi32)
 endif()
 
 # view: камера, выбор мышью, упрощение вдали. Математика без окна и видеокарты.
@@ -36,17 +38,23 @@ target_include_directories(diskcity_view PUBLIC scene/include)
 target_link_libraries(diskcity_view PUBLIC diskcity_core)
 set_target_properties(diskcity_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-foreach(name scanner layout camera city)
+foreach(name scanner layout camera city search trash)
     add_executable(${name}_test tests/${name}_test.cpp)
     target_link_libraries(${name}_test PRIVATE diskcity_view)
     add_test(NAME ${name} COMMAND ${name}_test)
 endforeach()
 target_sources(city_test PRIVATE app/demo.cpp)
+target_sources(search_test PRIVATE app/demo.cpp)
 
 if(WIN32)
     add_executable(windows_test tests/windows_test.cpp)
     target_link_libraries(windows_test PRIVATE diskcity_core CldApi)
     add_test(NAME windows COMMAND windows_test)
+
+    # С манифестом программы: длинные пути и корзина ведут себя как в ней самой.
+    add_executable(windows_trash_test tests/windows_trash_test.cpp app/DiskCity.manifest)
+    target_link_libraries(windows_trash_test PRIVATE diskcity_core)
+    add_test(NAME windows_trash COMMAND windows_trash_test)
 
     # Проверочная программа этапа 1.
     add_executable(DiskCityScan scan_tool/main.cpp scan_tool/plan.cpp app/DiskCity.manifest)

@@ -1,0 +1,71 @@
+// Поиск по имени, список самых больших файлов и подписи.
+#include "../app/demo.hpp"
+#include "check.hpp"
+
+#include <diskcity/search.hpp>
+#include <diskcity/text.hpp>
+
+#include <algorithm>
+#include <chrono>
+
+using namespace diskcity;
+
+int main() {
+    Tree t(u"C:\\Тест");
+    const Entry top[] = {{.name = u"Фильмы", .directory = true},
+                         {.name = u"Ёлка 2024.MP4", .size = 500},
+                         {.name = u"readme.txt", .size = 10},
+                         {.name = u"пустой фильм.txt"}};
+    const NodeId a = t.add_children(0, top);
+    const Entry in[] = {{.name = u"Мой Фильм (2024).mkv", .size = 900}, {.name = u"ФИЛЬМ.avi", .size = 700},
+                        {.name = u"Ещё", .directory = true}};
+    const NodeId b = t.add_children(a, in);
+    const Entry deep[] = {{.name = u"фильм 3.mkv", .size = 100}};
+    const NodeId c = t.add_children(b + 2, deep);
+    t.finish();
+
+    Found f = find_by_name(t, u"фильм", 10);
+    check(f.files == 4 && f.folders == 1 && f.bytes == 1700, "search counts files and folders");
+    check(f.best == std::vector<NodeId>{a, b, b + 1, c, a + 3}, "biggest matches come first");
+    f = find_by_name(t, u"  2024 фИл ", 10);
+    check(f.best == std::vector<NodeId>{b}, "every word must match, in any order and case");
+    check(find_by_name(t, u"елка", 5).files == 1 && find_by_name(t, u"ЕЩЕ", 5).folders == 1, "ё and е are the same");
+    check(find_by_name(t, u".mp4", 5).files == 1, "search by extension");
+    f = find_by_name(t, u"фильм", 2);
+    check(f.files == 4 && f.best == std::vector<NodeId>{a, b}, "limit cuts the list, not the count");
+    check(find_by_name(t, u" ", 5).best.empty() && find_by_name(t, u"", 5).files == 0, "empty query finds nothing");
+    check(find_by_name(t, u"Тест", 5).files + find_by_name(t, u"Тест", 5).folders == 0, "path of the root is not a name");
+
+    check(t.largest_files(2) == std::vector<NodeId>{b, b + 1}, "largest files of the disk");
+    check(t.largest_files(9, b + 2) == std::vector<NodeId>{c}, "largest files of a folder");
+    check(t.inside(c, a) && t.inside(c, 0) && t.inside(a, a) && !t.inside(a + 1, a) && !t.inside(a, c), "what lies where");
+    t.remove_file(b);
+    check(t.largest_files(1) == std::vector<NodeId>{b + 1} && find_by_name(t, u"мой", 5).files == 0,
+          "removed file is not found");
+
+    const Tree big = make_demo_tree(1000000, 1800000000);
+    const auto ms = [](auto from) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    };
+    auto from = std::chrono::steady_clock::now();
+    const Found many = find_by_name(big, u"файл 1", 50);
+    std::printf("поиск по миллиону имён: %.0f мс, нашлось %llu\n", ms(from), (unsigned long long)many.files);
+    from = std::chrono::steady_clock::now();
+    const auto best = big.largest_files(20);
+    std::printf("20 самых больших: %.1f мс\n", ms(from));
+    std::vector<std::uint64_t> sizes;
+    for (NodeId i = 0; i < big.size(); ++i)
+        if (!big[i].directory) sizes.push_back(big[i].size);
+    std::partial_sort(sizes.begin(), sizes.begin() + 20, sizes.end(), std::greater<>());
+    bool same = best.size() == 20;
+    for (std::size_t i = 0; same && i < 20; ++i) same = big[best[i]].size == sizes[i];
+    check(same, "20 largest of a million are right");
+    const std::atomic<bool> stop{true};
+    check(find_by_name(big, u"файл", 50, &stop).files < 5000, "search stops when asked");
+
+    check(utf16("Файл 🎬") == u"Файл 🎬" && utf8(utf16("abc")) == "abc", "utf-8 to utf-16");
+    check(utf16("\xff" "a\xd0") == u"\ufffda\ufffd", "broken utf-8 is survived");
+    check(wrapped_path(std::u16string(5000, u'x'), 50, 0).size() == 5000 + 99, "whole path on demand");
+    check(folders_count(21) == "21 папка" && folders_count(5) == "5 папок", "folder plural forms");
+    return failures;
+}
