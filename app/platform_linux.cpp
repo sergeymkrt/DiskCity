@@ -227,6 +227,7 @@ TrashCheck check_trash(const std::u16string& path) {
     return c;
 }
 TrashResult move_to_trash(const TrashCheck&) { return {TrashResult::State::Kept, TrashRefusal::Unsupported}; }
+std::shared_ptr<Mover> bin_mover() { return nullptr; }
 bool open_trash() { return false; }
 
 const char* show_in_folder_label() { return "Открыть папку"; }

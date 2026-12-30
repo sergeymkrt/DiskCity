@@ -151,7 +151,8 @@ TrashRefusal check_recycle_bin(TrashCheck& c) {
     return check_bin(c.size, c.bin_used, c.bin_capacity);
 }
 
-TrashRefusal inspect(const std::u16string& path, TrashCheck& c) {
+// folder_size: проверяем папку такого размера, а не файл.
+TrashRefusal inspect(const std::u16string& path, TrashCheck& c, const std::uint64_t* folder_size = nullptr) {
     const Handle file(open(path, FILE_READ_ATTRIBUTES));
     if (!file) {
         switch (GetLastError()) {
@@ -181,7 +182,8 @@ TrashRefusal inspect(const std::u16string& path, TrashCheck& c) {
         if (IsReparseTagNameSurrogate(tag.ReparseTag)) return TrashRefusal::Link;
         c.synced = (tag.ReparseTag & 0xffff0fff) == 0x9000001a; // IO_REPARSE_TAG_CLOUD_*
     }
-    if (attributes & FILE_ATTRIBUTE_DIRECTORY) return TrashRefusal::NotAFile;
+    if (bool(attributes & FILE_ATTRIBUTE_DIRECTORY) != (folder_size != nullptr)) return TrashRefusal::NotAFile;
+    if (folder_size) c.size = *folder_size;
     if (attributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE))
         return TrashRefusal::CloudOnly;
 
@@ -190,6 +192,10 @@ TrashRefusal inspect(const std::u16string& path, TrashCheck& c) {
     if (real.empty()) return TrashRefusal::Failed;
     c.path = real;
     if (const auto place = check_place(real, protected_places()); place != TrashRefusal::None) return place;
+    // Папка, внутри которой лежит защищённая, тоже под запретом.
+    if (folder_size)
+        for (const auto& folder : protected_places().folders)
+            if (is_inside(folder, real)) return TrashRefusal::SystemFolder;
 
     // Проводник отбросил бы точку на конце имени и удалил бы соседний файл.
     wchar_t shell[32768];
@@ -288,7 +294,8 @@ TrashCheck check_trash(const std::u16string& path) {
     return c;
 }
 
-TrashResult move_to_trash(const TrashCheck& asked) {
+namespace {
+TrashResult move_checked(const TrashCheck& asked, const std::uint64_t* folder_size) {
     using State = TrashResult::State;
     const auto kept = [](TrashRefusal why) { return TrashResult{State::Kept, why}; };
     if (!asked.ok()) return kept(asked.refusal);
@@ -296,7 +303,9 @@ TrashResult move_to_trash(const TrashCheck& asked) {
     // Держим файл открытым: пока он открыт, папки над ним нельзя подменить, а
     // потом по нему видно, куда файл попал. Самому удалению это не мешает.
     const Handle file(open(asked.path, FILE_READ_ATTRIBUTES));
-    const TrashCheck now = check_trash(asked.path);
+    TrashCheck now;
+    now.path = asked.path;
+    now.refusal = inspect(asked.path, now, folder_size);
     if (!now.ok()) return kept(now.refusal);
     FILE_ID_INFO id{};
     if (!file || !GetFileInformationByHandleEx(file.h, FileIdInfo, &id, sizeof id)) return kept(TrashRefusal::Failed);
@@ -331,6 +340,21 @@ TrashResult move_to_trash(const TrashCheck& asked) {
                                                          : reason(FAILED(guard->result) ? guard->result : hr));
     return {State::Lost, TrashRefusal::Failed};
 }
+
+class BinMover final : public Mover {
+public:
+    Moved move(const std::u16string& path, bool folder, std::uint64_t size) override {
+        Moved m;
+        m.check.path = path;
+        m.check.refusal = inspect(path, m.check, folder ? &size : nullptr);
+        m.result = move_checked(m.check, folder ? &size : nullptr);
+        return m;
+    }
+};
+} // namespace
+
+TrashResult move_to_trash(const TrashCheck& check) { return move_checked(check, nullptr); }
+std::shared_ptr<Mover> make_bin_mover() { return std::make_shared<BinMover>(); }
 
 std::vector<std::u16string> system_folders() { return protected_places().folders; }
 

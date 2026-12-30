@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <utility>
 #include <vector>
@@ -71,6 +72,14 @@ struct Removal {
 struct Checked {
     dc::TrashCheck check;
     std::u16string twin;
+};
+
+// Очистка кэша одного вида. Пока окно открыто, город и клавиши не отвечают.
+struct Cleaning {
+    dc::JunkKind kind = dc::JunkKind::Temp;
+    std::vector<dc::NodeId> places; // всё, что показано в вопросе, и ничего кроме
+    std::uint64_t bytes = 0;
+    std::shared_ptr<dc::SweepProgress> progress; // есть, когда очистка уже идёт
 };
 
 // Что показывает правая панель, пока ничего не ищут.
@@ -138,6 +147,8 @@ struct View {
     std::optional<Removal> removal;
     dc::Later<Checked> check_later;
     dc::Later<dc::TrashResult> move_later;
+    std::optional<Cleaning> cleaning;
+    dc::Later<dc::SweepResult> sweep_later;
     std::string notice;
     bool notice_bin = false; // с кнопкой «Открыть корзину»
     std::uint64_t notice_timer = 0;
@@ -151,7 +162,7 @@ struct View {
     dc::Later<dc::platform::ReadyUpdate> download_later;
 
     // Поверх окна открыт вопрос или настройки: город и клавиши не отвечают.
-    bool modal() const { return removal.has_value() || settings_open; }
+    bool modal() const { return removal.has_value() || cleaning.has_value() || settings_open; }
 
     // Камера и мышь
     dc::Camera camera, goal, home;
@@ -217,6 +228,7 @@ struct View {
         town_later = {};
         found_later = {};
         removal.reset();
+        cleaning.reset();
         check_later = {};
         notice.clear();
         copies_later = {}; // в новом дереве другие номера файлов
@@ -512,6 +524,88 @@ struct View {
         if (!query.empty()) start_search();
     }
 
+    // ---- Очистка кэша ----
+
+    // Что из этого вида можно убрать: системные папки остаются Windows.
+    std::vector<dc::NodeId> sweepable(const dc::Junk& j) const {
+        std::vector<dc::NodeId> out;
+        if (!dc::can_sweep(j.kind) || !can_remove()) return out;
+        const auto& system = city->disk->system;
+        for (const dc::NodeId id : j.best)
+            if (!tree()[id].removed && tree()[id].size > 0 &&
+                std::none_of(system.begin(), system.end(), [&](dc::NodeId s) { return tree().inside(id, s); }))
+                out.push_back(id);
+        return out;
+    }
+
+    void ask_cleaning(const dc::Junk& j) {
+        Cleaning c;
+        c.kind = j.kind;
+        c.places = sweepable(j);
+        for (const dc::NodeId id : c.places) c.bytes += tree()[id].size;
+        if (c.places.empty() || town_later.pending()) return;
+        cleaning = std::move(c);
+        set_hovered(dc::kNoBox);
+        refresh();
+    }
+
+    // До начала закрывает вопрос, потом останавливает очистку.
+    void stop_cleaning() {
+        if (!cleaning) return;
+        if (cleaning->progress) cleaning->progress->stop = true;
+        else cleaning.reset();
+        refresh();
+    }
+
+    void start_cleaning() {
+        if (!cleaning || cleaning->progress) return;
+        std::vector<dc::SweepPlace> places;
+        for (const dc::NodeId id : cleaning->places) places.push_back({tree().path(id), tree()[id].directory, tree()[id].size});
+        dc::SweepRules rules;
+        // Свежие временные файлы могут быть нужны тому, что сейчас открыто.
+        if (cleaning->kind == dc::JunkKind::Temp) rules.newest = std::int64_t(std::time(nullptr)) - 86400;
+        stop_copies(); // не держит файлы открытыми
+        cleaning->progress = std::make_shared<dc::SweepProgress>();
+        sweep_later = dc::Later<dc::SweepResult>::run([places, rules, progress = cleaning->progress, demo = city->disk->demo] {
+            if (demo) { // выдуманные файлы исчезают только из города
+                dc::SweepResult r;
+                for (const auto& p : places) r.moved.push_back(p.path), r.bytes += p.size;
+                return r;
+            }
+            return dc::sweep(places, *dc::platform::disk_reader(), *dc::platform::bin_mover(), rules, *progress);
+        });
+        poll();
+        refresh();
+    }
+
+    void finish_cleaning(const dc::SweepResult& r) {
+        cleaning.reset();
+        {
+            const auto gone = dc::nodes_at(tree(), r.moved);
+            const std::unique_lock lock(city->disk->guard);
+            for (const dc::NodeId id : gone) city->disk->tree.remove_all(id);
+        }
+        if (copies) copies->drop_removed(tree());
+        std::string text;
+        if (r.lost) text = "Windows стёрла один файл или папку мимо корзины, поэтому очистка остановлена. ";
+        else if (!r.halt.ok()) text = "Очистка прервана. " + dc::refusal_text(r.halt) + " ";
+        else if (r.stopped) text = "Очистка остановлена. ";
+        if (city->disk->demo) text += "Убрано из города: " + dc::human(r.bytes) + ". Это демонстрация: на диске ничего не изменилось.";
+        else if (r.moved.empty()) text += "Ничего не убрано: файлы заняты, свежие или закрыты.";
+        else {
+            text += "В корзине " + dc::human(r.bytes) + ". Чтобы освободить место, очистите корзину.";
+            if (r.left) text += " Осталось на месте: " + dc::files_count(r.left) + ", они заняты, свежие или закрыты.";
+        }
+        tell(text, !r.moved.empty() || r.halt.refusal == dc::TrashRefusal::BinFull);
+        if (r.moved.empty()) return;
+        select({});
+        dc::NodeId root = city->town.root;
+        while (root != tree().root() && tree()[root].size == 0) root = tree()[root].parent;
+        go_after = dc::kNoNode;
+        build_town(root);
+        if (!query.empty()) start_search();
+    }
+
     // Здание рушится. Только после того, как файл действительно убран.
     void collapse(dc::CityModel::Place place, std::uint64_t bytes) {
         const dc::CityModel& m = model();
@@ -593,6 +687,8 @@ struct View {
                 refresh();
             }
             if (auto r = move_later.take(); r && removal) finish_removal(*r);
+            if (auto r = sweep_later.take()) finish_cleaning(*r);
+            else if (sweep_later.pending()) refresh(); // ход очистки
             if (auto d = copies_later.take()) found_copies(std::move(*d));
             else if (copies_later.pending() && copies_shown()) refresh(); // ход поиска
             if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть.");
@@ -625,7 +721,7 @@ struct View {
             }
             if (loader || drives_later.pending() || folder_later.pending() || town_later.pending() ||
                 found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending() ||
-                find_later.pending() || download_later.pending() || copies_later.pending())
+                find_later.pending() || download_later.pending() || copies_later.pending() || sweep_later.pending())
                 poll();
         });
     }
@@ -1321,6 +1417,14 @@ struct View {
             add_text(list, dc::junk_advice(j.kind, linux_paths), width);
             add_items(list, {j.best.begin(), j.best.begin() + std::ptrdiff_t(std::min(kRows, j.best.size()))}, width);
             if (j.places > kRows) add_text(list, "И ещё мест: " + dc::grouped(j.places - kRows), width);
+            if (!sweepable(j).empty()) {
+                Element r = strip();
+                r.px(6).py(4).child(button("Очистить…", Look::Quiet, [this, kind = j.kind] {
+                    for (const dc::Junk& now : city->town.overview.junk)
+                        if (now.kind == kind) return ask_cleaning(now);
+                }));
+                list.child(r);
+            }
         }
     }
 
@@ -1603,6 +1707,59 @@ struct View {
         return c;
     }
 
+    Element cleaning_card() {
+        constexpr float kInner = 512;
+        const Cleaning& k = *cleaning;
+        const bool linux_paths = tree().name(tree().root()).starts_with(u'/');
+        Element c = card();
+        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
+        const auto paragraph = [&](const std::string& s, std::uint32_t color) {
+            Element e = label(wrapped(s, 14, kInner - 4), 14, color);
+            e.w(px(kInner));
+            c.child(e);
+        };
+        c.child(label(k.progress ? "Перемещаю в корзину…" : "Переместить в корзину всё это?", 20, kBright));
+        c.child(label(std::string(dc::junk_title(k.kind)) + "  ·  " + dc::human(k.bytes), 15, kBright));
+        Element r = strip();
+        if (k.progress) {
+            const float share = float(std::min(1.0, double(k.progress->bytes.load()) / double(std::max<std::uint64_t>(1, k.bytes))));
+            Element track = div(), fill = div();
+            track.w(px(kInner)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 34));
+            fill.w(px(std::max(6.0f, kInner * share))).h(px(6)).rounded(3).bg(rgb(0x9FE8FF));
+            c.child(track.child(fill));
+            paragraph("Уже в корзине: " + dc::human(k.progress->bytes.load()), kDim);
+            r.child(button(k.progress->stop ? "Останавливаю…" : "Остановить (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
+            c.child(r);
+            return c;
+        }
+        // Все места целиком: человек должен видеть, что именно убирает.
+        Element list = div();
+        list.flex_col().gap(8).w(px(kInner)).max_h(px(std::max(80.0f, std::min(260.0f, area.h - 420))));
+        list.scroll_enabled(true).scroll_key("cleaning");
+        list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
+        for (const dc::NodeId id : k.places) {
+            Element row = strip();
+            row.w(px(kInner - 12));
+            Element path = label(wrapped(dc::utf8(tree().path(id)), 13, kInner - 112), 13, kText);
+            path.w(px(kInner - 104));
+            Element size = label(dc::human(tree()[id].size), 13, kText);
+            size.w(px(80)).text_align(TextAlign::End);
+            list.child(row.child(path).child(size));
+        }
+        c.child(list);
+        if (city->disk->demo) paragraph("Это выдуманные файлы: они исчезнут только из города.", kDim);
+        else paragraph(k.kind == dc::JunkKind::Temp
+                           ? "Уйдёт содержимое папок, а сами папки останутся. Занятые файлы и файлы моложе суток не тронем."
+                           : "Уйдёт содержимое папок, а сами папки останутся. Сначала закройте программы, чей это кэш: занятые файлы не тронем.", kDim);
+        paragraph("Место освободится, когда вы очистите корзину. До этого всё можно вернуть.", kDim);
+        if (k.kind == dc::JunkKind::Packages || k.kind == dc::JunkKind::Apps || k.kind == dc::JunkKind::Launchers)
+            paragraph(dc::junk_advice(k.kind, linux_paths), kWarn);
+        r.child(button("Отмена (Esc)", Look::Quiet, [this] { stop_cleaning(); }));
+        r.child(button("В корзину", Look::Danger, [this] { start_cleaning(); }));
+        c.child(r);
+        return c;
+    }
+
     std::string update_text() const {
         const std::string version = "Версия " + updating.update.info.version;
         switch (updating.step) {
@@ -1692,6 +1849,7 @@ struct View {
             if (code == kEscape) close_removal();
             return code != kEscape || removal.has_value();
         }
+        if (cleaning) return code == kEscape ? (stop_cleaning(), true) : true;
         if (settings_open) return code == kEscape ? (close_settings(), true) : true;
         if (screen == Screen::Loading && code == kEscape) return cancel_loading(), true;
         if (screen == Screen::Start && code == kEscape && city) return back_to_city(), true;
@@ -1755,6 +1913,10 @@ struct View {
         host.set_paint_update([this] {
             if (Element e = ui->find("status"); e.valid()) e.text_value(status);
         });
+        if (cleaning && screen == Screen::City) {
+            root.child(modal_layer(cleaning_card()));
+            return root;
+        }
         if (settings_open) {
             // Остальные панели прячем: BambouI рисует их буквы поверх карточки.
             root.child(modal_layer(settings_card()));

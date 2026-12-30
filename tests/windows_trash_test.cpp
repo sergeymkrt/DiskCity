@@ -3,6 +3,7 @@
 #include "check.hpp"
 
 #include <diskcity/windows_fs.hpp>
+#include <diskcity/sweep.hpp>
 #include <diskcity/windows_trash.hpp>
 
 #include <windows.h>
@@ -185,6 +186,57 @@ int main() {
             check(move_to_trash(c).state == S::Kept && there(f), "and it stays");
         }
         fs::remove(f, ec);
+    }
+
+    { // Очистка кэша: папки уходят целиком, а занятое, ссылки и длинные пути остаются.
+        const fs::path cache = fs::canonical(base) / L"Cache";
+        const fs::path good = cache / L"хороший" / L"внутри", busy = cache / L"busy", distant = cache / L"far";
+        fs::create_directories(good);
+        write(good / L"1.bin", "one");
+        write(cache / L"хороший" / L"2.bin", "two");
+        fs::create_directories(busy);
+        write(busy / L"open.bin", "open");
+        write(busy / L"free.bin", "free");
+        fs::path deep = distant;
+        for (int i = 0; i < 5; ++i) deep /= std::wstring(50, L'д');
+        fs::create_directories(L"\\\\?\\" + deep.wstring());
+        write(L"\\\\?\\" + (deep / L"глубоко").wstring(), "deep");
+        write(distant / L"near", "near");
+        const fs::path outside = fs::canonical(base) / L"outside";
+        fs::create_directory(outside);
+        write(outside / L"precious", "precious");
+        shell(L"mklink /J \"" + (cache / L"junction").wstring() + L"\" \"" + outside.wstring() + L"\"");
+        write(cache / L"loose.tmp", "loose");
+
+        const HANDLE open = CreateFileW((busy / L"open.bin").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        // По этой ручке потом видно, куда папка попала.
+        const HANDLE moved = CreateFileW((cache / L"хороший").c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        SweepProgress progress;
+        const auto reader = make_windows_reader();
+        const auto mover = make_bin_mover();
+        const SweepResult r = sweep({{cache.u16string()}}, *reader, *mover, {}, progress);
+        CloseHandle(open);
+        std::printf("   moved %zu, left %llu, halt %d, lost %d\n", r.moved.size(), (unsigned long long)r.left, int(r.halt.refusal), int(r.lost));
+        wchar_t where[1024] = L"";
+        GetFinalPathNameByHandleW(moved, where, 1024, FILE_NAME_NORMALIZED);
+        CloseHandle(moved);
+        check(std::wstring(where).find(L"$Recycle.Bin") != std::wstring::npos, "a whole folder is in the bin");
+        check(there(fs::path(std::wstring(where).substr(4)) / L"внутри" / L"1.bin") && there(fs::path(std::wstring(where).substr(4)) / L"2.bin"),
+              "with everything inside");
+        check(there(busy / L"open.bin") && !there(busy / L"free.bin"), "a busy file stays, its neighbour goes");
+        check(there(deep / L"глубоко") && !there(distant / L"near"), "a file with a long path stays");
+        check(there(cache / L"junction") && there(outside / L"precious"), "a junction and what it leads to stay");
+        check(there(cache) && !there(cache / L"loose.tmp") && !r.lost && r.halt.ok() && r.left == 2, "the cache folder itself stays");
+        RemoveDirectoryW((cache / L"junction").c_str());
+        wchar_t windows[MAX_PATH];
+        GetWindowsDirectoryW(windows, MAX_PATH);
+        check(mover->move(fs::path(windows).u16string(), true, 1).result.refusal != R::None, "Windows itself is refused");
+        check(mover->move((fs::path(windows) / L"Fonts").u16string(), true, 1).result.refusal == R::SystemFolder, "and its folders");
+        PWSTR users = nullptr;
+        SHGetKnownFolderPath(FOLDERID_UserProfiles, 0, nullptr, &users);
+        check(mover->move(fs::path(users).u16string(), true, 1).result.refusal != R::None, "and folders in the root of the system disk");
+        CoTaskMemFree(users);
     }
 
     fs::remove_all(L"\\\\?\\" + base.wstring(), ec);

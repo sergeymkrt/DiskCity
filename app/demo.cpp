@@ -46,7 +46,7 @@ Tree make_demo_tree(std::size_t files, std::int64_t now) {
         names.reserve(own + inner[folder].size());
         const std::size_t kind = rng() % 8; // в папке обычно лежит похожее
         for (std::uint32_t f : inner[folder]) {
-            names.push_back(name(u"Папка ", f, u""));
+            names.push_back(f == 15 ? u"node_modules" : name(u"Папка ", f, u"")); // будет что чистить
             entries.push_back({.name = names.back(), .directory = true});
         }
         for (std::size_t i = 0; i < own; ++i) {

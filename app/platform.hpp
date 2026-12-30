@@ -3,6 +3,7 @@
 
 #include <diskcity/duplicates.hpp>
 #include <diskcity/scanner.hpp>
+#include <diskcity/sweep.hpp>
 #include <diskcity/trash.hpp>
 #include <diskcity/update.hpp>
 
@@ -49,6 +50,7 @@ std::vector<std::u16string> system_folders(); // здесь лишнего не 
 bool can_trash();                        // умеет ли программа удалять в корзину на этой системе
 TrashCheck check_trash(const std::u16string& path);
 TrashResult move_to_trash(const TrashCheck& check);
+std::shared_ptr<Mover> bin_mover();      // пусто, если удалять система не умеет
 bool show_in_folder(const std::u16string& path); // открыть папку и выделить в ней файл
 const char* show_in_folder_label();     // подпись кнопки
 bool open_trash();
