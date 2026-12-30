@@ -3,6 +3,7 @@
 
 #include <diskcity/scanner.hpp>
 #include <diskcity/trash.hpp>
+#include <diskcity/update.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -48,5 +49,31 @@ TrashResult move_to_trash(const TrashCheck& check);
 bool show_in_folder(const std::u16string& path); // открыть папку и выделить в ней файл
 const char* show_in_folder_label();     // подпись кнопки
 bool open_trash();
+
+// ---- Обновление ----
+// Обновляет себя только копия, которую поставил установщик Windows. Портативная
+// и Linux в сеть не ходят.
+bool installed();
+// Установщик как раз меняет файлы: надо сразу выйти, он откроет программу сам.
+bool being_updated();
+Settings load_settings();
+void save_settings(const Settings& s);
+// Открыта ещё одна установленная копия: при ней файлы не заменить.
+bool other_copy_open();
+
+struct ReadyUpdate {
+    UpdateInfo info;
+    std::string setup; // путь в UTF-8, пусто при неудаче
+    std::string problem;
+};
+struct FoundUpdate {
+    UpdateInfo info;     // version пуста, если новее ничего нет
+    std::string problem;
+};
+FoundUpdate find_update();                       // из фонового потока
+ReadyUpdate download_update(const UpdateInfo& info); // из фонового потока
+// Последнее действие перед выходом. reopen: потом снова открыть программу.
+bool start_update(const ReadyUpdate& update, bool reopen);
+bool open_releases();                            // страница релизов в браузере, из фонового потока
 
 } // namespace diskcity::platform

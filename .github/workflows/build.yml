@@ -114,7 +114,7 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
           }
-          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$env:BAMBOUI_PREFIX"
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$env:BAMBOUI_PREFIX" -DDISKCITY_BUILD="$env:GITHUB_RUN_NUMBER"
           if ($LASTEXITCODE) { exit 1 }
           cmake --build out/build
           if ($LASTEXITCODE) { exit 1 }
@@ -123,6 +123,16 @@ jobs:
 
       - name: Упаковка
         run: ./tools/package.ps1 -Build out/build -BambouI $env:BAMBOUI_PREFIX -Out out/package
+
+      - name: Установщик
+        run: ./tools/setup.ps1 -Build out/build -Package out/package/DiskCity -Out out/setup
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiskCity-windows-x64-setup
+          path: out/setup
+          if-no-files-found: error
+          retention-days: 90
 
       # Артефакт GitHub и есть zip: внутри папка DiskCity.
       - uses: actions/upload-artifact@v4
@@ -134,6 +144,22 @@ jobs:
 
       - name: Пробный запуск
         run: ./tools/smoke.ps1 -Package out/package/DiskCity -Shots out/smoke
+
+      # Та же программа с версией 0.0.1, которая ищет обновления на локальном сервере.
+      - name: Проверка установщика и обновления
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          cmake -S . -B out/build -DDISKCITY_BUILD=1 -DDISKCITY_RELEASES=http://127.0.0.1:8765
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build out/build --target DiskCity DiskCityScan
+          if ($LASTEXITCODE) { exit 1 }
+          ./tools/package.ps1 -Build out/build -BambouI $env:BAMBOUI_PREFIX -Out out/old-package
+          ./tools/setup.ps1 -Build out/build -Package out/old-package/DiskCity -Out out/old-setup
+          ./tools/update-smoke.ps1 -OldSetup out/old-setup -OldPackage (Resolve-Path out/old-package/DiskCity) `
+            -NewSetup out/setup -NewPackage out/package/DiskCity -Shots out/smoke
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -178,7 +204,7 @@ jobs:
 
       - name: DiskCity
         run: |
-          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$BAMBOUI_PREFIX"
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$BAMBOUI_PREFIX" -DDISKCITY_BUILD="$GITHUB_RUN_NUMBER"
           cmake --build out/build
           ctest --test-dir out/build --output-on-failure
 
@@ -225,6 +251,11 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          name: DiskCity-windows-x64-setup
+          path: out/setup
+
+      - uses: actions/download-artifact@v4
+        with:
           name: DiskCity-linux-x64
           path: out/linux
 
@@ -234,12 +265,18 @@ jobs:
           base=$(sed -nE 's/^project\(DiskCity VERSION ([0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)
           test -n "$base"
           tag="v$base.$GITHUB_RUN_NUMBER"
-          zip="$PWD/out/DiskCity-windows-x64.zip"
+          # Программа обновляется по update.txt: версия в нём должна быть версией релиза.
+          grep -qx "version=${tag#v}" out/setup/update.txt
+          zip="$PWD/out/DiskCity-windows-x64-portable.zip"
           (cd out/package && zip -qr "$zip" DiskCity)
-          tar="$PWD/out/linux/DiskCity-linux-x64.tar.gz"
-          test -s "$tar"
+          files=(out/setup/DiskCity-windows-x64-setup.exe "$zip" out/linux/DiskCity-linux-x64.tar.gz out/setup/update.txt)
+          for f in "${files[@]}"; do test -s "$f"; done
+          notes="**Windows, с установкой:** \`DiskCity-windows-x64-setup.exe\`, потом обновляется сама.
+          **Windows, без установки:** \`DiskCity-windows-x64-portable.zip\`, распаковать и запустить \`DiskCity.exe\`.
+          **Linux:** \`DiskCity-linux-x64.tar.gz\`.
+          \`update.txt\` нужен для обновления, скачивать его не надо."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$zip" "$tar" --clobber
+            gh release upload "$tag" "${files[@]}" --clobber
           else
-            gh release create "$tag" "$zip" "$tar" --target "$GITHUB_SHA" --title "DiskCity ${tag#v}" --generate-notes
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "DiskCity ${tag#v}" --notes "$notes" --generate-notes
           fi
