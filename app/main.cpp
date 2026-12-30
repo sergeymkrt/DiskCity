@@ -1175,7 +1175,7 @@ struct View {
     Element start_page(Element&& content) {
         Element page = div(), column = div(), name = strip(16), words = div();
         page.absolute().top(0).left(0).size_full().flex().items_center();
-        page.px(area.w > 1100 ? 72 : 32);
+        page.px(area.w > 1100 ? 72.0f : 32.0f);
         page.bg_gradient(rgba(0x070817, 235), rgba(0x070817, 0));
         if (logo.valid()) name.child(picture(84));
         Element big = title("DiskCity", 42);
@@ -1731,7 +1731,7 @@ struct View {
         const Facts f = facts(target_of(hovered));
         Element c = card();
         c.absolute().gap(3).px(13).py(9).rounded(12).max_w(px(420));
-        c.ignore_pointer();
+        c.ignore_pointer().index(1); // свой слой: иначе буквы панелей видны поверх подсказки
         // У края окна подсказка переходит на другую сторону от курсора.
         if (mouse_x > area.w - 440) c.right(area.w - mouse_x + 14);
         else c.left(mouse_x + 16);
@@ -2001,7 +2001,7 @@ struct View {
     // Затемняет город и не пропускает к нему мышь.
     Element modal_layer(Element&& content) {
         Element layer = centered(std::move(content));
-        layer.bg(rgba(0x05060F, 165)).ignore_drag().cursor(Cursor::Arrow);
+        layer.index(1).bg(rgba(0x05060F, 165)).ignore_drag().cursor(Cursor::Arrow);
         layer.on_click([] {}).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
         return layer;
     }
