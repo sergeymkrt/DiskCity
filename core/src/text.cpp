@@ -21,6 +21,41 @@ std::string utf8(std::u16string_view s) {
     return out;
 }
 
+std::u16string utf16(std::string_view s) {
+    std::u16string out;
+    for (std::size_t i = 0; i < s.size();) {
+        const auto lead = static_cast<unsigned char>(s[i++]);
+        const int more = lead < 0x80 ? 0 : lead >= 0xc2 && lead < 0xe0 ? 1
+                         : lead >= 0xe0 && lead < 0xf0 ? 2 : lead >= 0xf0 && lead < 0xf5 ? 3 : -1;
+        char32_t c = more <= 0 ? lead : lead & (0x3f >> more);
+        int got = 0;
+        while (got < more && i < s.size() && (static_cast<unsigned char>(s[i]) & 0xc0) == 0x80)
+            c = c << 6 | (static_cast<unsigned char>(s[i++]) & 0x3f), ++got;
+        if (more < 0 || got < more || c > 0x10ffff || (c >= 0xd800 && c < 0xe000)) c = 0xfffd;
+        if (c < 0x10000) out += char16_t(c);
+        else out += {char16_t(0xd800 + ((c - 0x10000) >> 10)), char16_t(0xdc00 + ((c - 0x10000) & 0x3ff))};
+    }
+    return out;
+}
+
+char16_t fold_case(char16_t c) {
+    if (c < 0x80) return c >= u'A' && c <= u'Z' ? char16_t(c + 32) : c;
+    if ((c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9) || (c >= 0x410 && c <= 0x42f))
+        return char16_t(c + 32);
+    if (c >= 0x400 && c <= 0x40f) return char16_t(c + 80);
+    // Дальше заглавная и строчная стоят парами.
+    if ((c >= 0x100 && c <= 0x12f) || (c >= 0x14a && c <= 0x177) || (c >= 0x460 && c <= 0x481) ||
+        (c >= 0x48a && c <= 0x4bf) || (c >= 0x4d0 && c <= 0x52f))
+        return char16_t(c | 1);
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) return char16_t(c + (c & 1));
+    return c;
+}
+
+char16_t fold_name(char16_t c) {
+    c = fold_case(c);
+    return c == u'ё' ? u'е' : c;
+}
+
 std::string human(std::uint64_t bytes) {
     const char* units[] = {"Б", "КБ", "МБ", "ГБ", "ТБ"};
     double v = double(bytes);
@@ -47,7 +82,7 @@ std::string date(std::int64_t unix_seconds) {
     return buf;
 }
 
-std::string wrapped_path(std::u16string_view path, std::size_t columns) {
+std::string wrapped_path(std::u16string_view path, std::size_t columns, std::size_t max_lines) {
     std::vector<std::u16string_view> lines;
     while (!path.empty()) {
         // Иероглифы и эмодзи вдвое шире букв.
@@ -66,9 +101,9 @@ std::string wrapped_path(std::u16string_view path, std::size_t columns) {
     }
     std::string out;
     for (std::size_t i = 0; i < lines.size(); ++i) {
-        if (lines.size() > 8 && i == 4) {
+        if (max_lines && lines.size() > max_lines && i == max_lines / 2) {
             out += "\n…";
-            i = lines.size() - 3;
+            i = lines.size() - (max_lines - max_lines / 2 - 1);
         }
         if (i > 0) out += '\n';
         out += utf8(lines[i]);
@@ -76,13 +111,15 @@ std::string wrapped_path(std::u16string_view path, std::size_t columns) {
     return out;
 }
 
-std::string files_count(std::uint64_t n) {
+namespace {
+std::string counted(std::uint64_t n, const char* one, const char* few, const char* many) {
     const auto tens = n % 100, ones = n % 10;
-    const char* word = tens >= 11 && tens <= 14 ? "файлов"
-                       : ones == 1              ? "файл"
-                       : ones >= 2 && ones <= 4 ? "файла"
-                                                : "файлов";
+    const char* word = tens >= 11 && tens <= 14 ? many : ones == 1 ? one : ones >= 2 && ones <= 4 ? few : many;
     return grouped(n) + " " + word;
 }
+} // namespace
+
+std::string files_count(std::uint64_t n) { return counted(n, "файл", "файла", "файлов"); }
+std::string folders_count(std::uint64_t n) { return counted(n, "папка", "папки", "папок"); }
 
 } // namespace diskcity

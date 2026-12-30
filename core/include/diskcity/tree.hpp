@@ -71,8 +71,10 @@ public:
         return {names_.data() + nodes_[id].name_offset, nodes_[id].name_length};
     }
     std::u16string path(NodeId id) const;
-    // Самые большие файлы, по убыванию.
-    std::vector<NodeId> largest_files(std::size_t count) const;
+    // Лежит ли узел в этой папке на любой глубине. Сама папка тоже считается.
+    bool inside(NodeId id, NodeId folder) const;
+    // Самые большие файлы внутри папки, по убыванию.
+    std::vector<NodeId> largest_files(std::size_t count, NodeId folder = 0) const;
 
 private:
     std::uint32_t store_name(std::u16string_view name);

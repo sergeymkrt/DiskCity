@@ -214,4 +214,26 @@ std::u16string normalize_path(const std::u16string& typed) { return normalize_li
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_mount(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_linux_reader(); }
 
+// Корзины Linux программа пока не умеет: кнопки удаления нет.
+bool can_trash() { return false; }
+TrashCheck check_trash(const std::u16string& path) {
+    TrashCheck c;
+    c.path = path;
+    c.refusal = TrashRefusal::Unsupported;
+    return c;
+}
+TrashResult move_to_trash(const TrashCheck&) { return {TrashResult::State::Kept, TrashRefusal::Unsupported}; }
+bool open_trash() { return false; }
+
+const char* show_in_folder_label() { return "Открыть папку"; }
+bool show_in_folder(const std::u16string& path) {
+    // Единого способа выделить файл нет, поэтому открываем папку, где он лежит.
+    std::error_code ec;
+    const fs::path file = to_native(path);
+    const fs::path folder = fs::is_directory(file, ec) ? file : file.parent_path();
+    if (!has_program("xdg-open") || !fs::is_directory(folder, ec)) return false;
+    run({"xdg-open", folder.string()});
+    return true;
+}
+
 } // namespace diskcity::platform

@@ -58,6 +58,50 @@ int main() {
     check(m.building_of(kNoBox) == CityModel::kNone && m.district_of(kNoBox) == CityModel::kNone,
           "no box means no file");
 
+    // Любой файл находится: сам, внутри «ещё N файлов» или в районе.
+    bool own = true, near_by = true;
+    std::size_t grouped_files = 0;
+    for (NodeId i = 0; i < tree.size(); i += 7) {
+        const auto p = m.locate(tree, i);
+        near_by &= p.box != kNoBox;
+        const auto b = m.building_of(p.box);
+        const auto d = m.district_of(p.box);
+        const NodeId at = b != CityModel::kNone ? m.city.buildings[b].node : m.city.districts[d].node;
+        if (p.own) own &= at == i && (b == CityModel::kNone || !m.city.buildings[b].group);
+        else own &= b != CityModel::kNone && m.city.buildings[b].group && at != i && tree.inside(i, at), ++grouped_files;
+    }
+    check(near_by && own && grouped_files > 100, "every file leads to its building");
+    const NodeId inner = m.city.districts[1].node;
+    const CityModel part = make_city_model(build_city(tree, inner), kNow);
+    check(part.locate(tree, inner).own && part.locate(tree, 0).box == kNoBox &&
+          part.locate(tree, m.city.districts[2].node).box == kNoBox, "nothing outside the entered district is found");
+    {
+        Camera c;
+        c.target = {120, 0, -40};
+        const District& d = m.city.districts[1];
+        const Camera back = leave_district(enter_district(c, d), d);
+        check(std::fabs(back.target.x - 120) < 0.01f && std::fabs(back.target.z + 40) < 0.01f &&
+              std::fabs(back.distance - c.distance) < 0.01f, "leaving a district undoes entering it");
+    }
+
+    // После полёта объект не закрыт соседями.
+    int blocked_before = 0, blocked = 0, flights = 0;
+    for (std::uint32_t i = 0; i < m.city.buildings.size(); i += 211) {
+        const std::uint32_t box = m.building_box[i];
+        const Box& b = m.boxes[box];
+        const auto hidden = [&](const Camera& c) {
+            const Vec3 e = c.eye();
+            const auto hit = m.pick.hit({e, normalize(Vec3{b.x, b.base + b.height * 0.8f, b.z} - e)});
+            return hit && hit->box != box;
+        };
+        const Camera plain = frame_box(Camera{}, b);
+        ++flights;
+        blocked_before += hidden(plain);
+        blocked += hidden(clear_view(m, plain, box));
+    }
+    std::printf("полётов %d: загорожено было %d, стало %d\n", flights, blocked_before, blocked);
+    check(blocked * 50 < flights, "a flight ends with a clear view of the building");
+
     bool standing = true;
     for (std::uint32_t i = 0; i < m.city.buildings.size(); ++i) {
         const Box& slab = m.boxes[m.district_box[m.city.buildings[i].district]];

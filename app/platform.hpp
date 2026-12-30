@@ -2,6 +2,7 @@
 #pragma once
 
 #include <diskcity/scanner.hpp>
+#include <diskcity/trash.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -39,5 +40,13 @@ std::string no_folder_dialog();
 std::u16string normalize_path(const std::u16string& typed);
 std::uint64_t used_bytes(const std::u16string& root);
 std::shared_ptr<DirectoryReader> disk_reader();
+
+// Тоже только из фонового потока.
+bool can_trash();                        // умеет ли программа удалять в корзину на этой системе
+TrashCheck check_trash(const std::u16string& path);
+TrashResult move_to_trash(const TrashCheck& check);
+bool show_in_folder(const std::u16string& path); // открыть папку и выделить в ней файл
+const char* show_in_folder_label();     // подпись кнопки
+bool open_trash();
 
 } // namespace diskcity::platform

@@ -8,6 +8,7 @@
 #include <shlobj.h>
 
 #include <diskcity/windows_fs.hpp>
+#include <diskcity/windows_trash.hpp>
 
 #include <filesystem>
 
@@ -138,4 +139,10 @@ std::u16string choose_folder() {
 std::u16string normalize_path(const std::u16string& typed) { return normalize_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_drive(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_windows_reader(); }
+bool can_trash() { return true; }
+TrashCheck check_trash(const std::u16string& path) { return diskcity::check_trash(path); }
+TrashResult move_to_trash(const TrashCheck& check) { return diskcity::move_to_trash(check); }
+const char* show_in_folder_label() { return "Показать в проводнике"; }
+bool show_in_folder(const std::u16string& path) { return show_in_explorer(path); }
+bool open_trash() { return open_recycle_bin(); }
 } // namespace diskcity::platform

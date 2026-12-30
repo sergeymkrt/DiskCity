@@ -1,11 +1,14 @@
-// Окно: выбор папки, сканирование, город с камерой и выбором зданий.
+// Окно: выбор папки, сканирование, город, поиск и удаление в корзину.
 #include "loader.hpp"
 #include "platform.hpp"
+#include "widgets.hpp"
 
 #include <diskcity/scene.hpp>
+#include <diskcity/search.hpp>
 #include <diskcity/text.hpp>
 
 #include <bamboo/bamboo.hpp>
+#include <bamboo/components/input/InputApi.hpp>
 #include <bamboo/native/NativeModule.hpp>
 #include <bamboo/native/NativeSurface.hpp>
 
@@ -20,14 +23,16 @@
 
 using namespace bamboo;
 namespace dc = diskcity;
+using namespace diskcity::widgets;
 
 namespace {
 
 constexpr int kRight = 1, kMiddle = 2;           // номера кнопок GLFW
-constexpr int kEscape = 256, kHome = 268;        // клавиши GLFW
+constexpr int kEscape = 256, kTab = 258, kBackspace = 259, kDelete = 261, kHome = 268, kF1 = 290, kF5 = 294; // клавиши GLFW
 constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
-constexpr float kPoll = 0.1f;                    // как часто спрашивать фоновые потоки
+constexpr float kPoll = 0.1f, kPollSoon = 0.02f; // как часто спрашивать фоновые потоки
+constexpr std::size_t kFoundRows = 60;           // столько строк показывает поиск
 
 double now_seconds() {
     using namespace std::chrono;
@@ -40,6 +45,23 @@ struct Options {
     bool vsync = true;
     bool spin = false;
     double smoke_seconds = 0; // >0: показать город столько секунд и выйти (проверка в CI)
+};
+
+// На что смотрит человек: файл, папка или здание «ещё N файлов» этой папки.
+struct Target {
+    dc::NodeId node = dc::kNoNode;
+    bool group = false;
+    explicit operator bool() const { return node != dc::kNoNode; }
+    bool operator==(const Target&) const = default;
+};
+
+// Окно удаления. Пока оно открыто, город и клавиши не отвечают.
+struct Removal {
+    enum class Step { Checking, Ask, Moving, Refused };
+    Step step = Step::Checking;
+    dc::NodeId node = dc::kNoNode;
+    dc::TrashCheck check;
+    std::string why;
 };
 
 struct View {
@@ -57,8 +79,36 @@ struct View {
     std::unique_ptr<dc::Loader> loader;
     std::unique_ptr<dc::LoadedCity> city;
     std::string message; // почему прошлое сканирование не удалось
-    std::uint32_t hovered = dc::kNoBox, selected = dc::kNoBox;
+    std::uint32_t hovered = dc::kNoBox, selected_box = dc::kNoBox;
+    Target selected;
+    std::vector<dc::NodeId> group_items; // самое большое внутри выбранного «ещё N файлов»
     bool polling = false;
+
+    // Переход в другую папку: город для неё строится в фоне.
+    dc::Later<dc::Town> town_later;
+    dc::NodeId go_after = dc::kNoNode; // к чему лететь, когда город построится
+
+    // Что из панелей спрятано
+    bool panels = true, list_open = true, help = false;
+
+    // Поиск
+    std::string query;
+    int query_field = 0; // новый номер даёт пустое поле
+    dc::Found found;
+    std::string found_for;
+    dc::Later<dc::Found> found_later;
+    std::string searching_for;
+    bool enter_pressed = false;
+    std::shared_ptr<std::atomic<bool>> stop_search;
+
+    // Удаление
+    std::optional<Removal> removal;
+    dc::Later<dc::TrashCheck> check_later;
+    dc::Later<dc::TrashResult> move_later;
+    std::string notice;
+    bool notice_bin = false; // с кнопкой «Открыть корзину»
+    std::uint64_t notice_timer = 0;
+    dc::Later<bool> shell_later; // Проводник
 
     // Камера и мышь
     dc::Camera camera, goal, home;
@@ -74,7 +124,7 @@ struct View {
     bool ticking = false;
     double last_tick = 0, sample_time = 0, shown_at = 0;
     std::uint64_t sample_frames = 0;
-    int exit_code = 0;
+    int exit_code = 0, smoke_step = 0;
     std::string status;
 
     // Перестроить панели. Город перерисовываем вместе с ними: иначе BambouI
@@ -114,17 +164,13 @@ struct View {
         city = std::move(next);
         loader.reset();
         screen = Screen::City;
-        hovered = selected = dc::kNoBox;
-        dc::scene::set_marks(hovered, selected);
-        dc::scene::set_city(city->model.boxes, city->model.clusters);
-        home = dc::Camera{};
-        home.pitch = 0.8f;
-        // Если файлов мало, здания огромные: отъезжаем, чтобы влезли и крыши.
-        home.distance = 1550 + 1.6f * std::max(0.0f, city->model.clusters[0].top - 200);
-        // Ближний угол из-за перспективы крупнее, поэтому центр кадра чуть ближе к нам.
-        home.target = {std::sin(home.yaw) * 90, 0, std::cos(home.yaw) * 90};
-        home.max_distance = 2.6f * home.distance;
-        home.bound = 700;
+        town_later = {};
+        found_later = {};
+        removal.reset();
+        check_later = {};
+        notice.clear();
+        clear_search();
+        show_town();
         // Город открывается коротким снижением.
         camera = home;
         camera.distance = home.max_distance * 0.7f;
@@ -134,12 +180,265 @@ struct View {
         refresh();
     }
 
+    const dc::Tree& tree() const { return city->tree(); }
+    const dc::CityModel& model() const { return city->town.model; }
+
+    // Отдаёт рендеру город из city->town. Камеру не трогает.
+    void show_town() {
+        const dc::CityModel& m = model();
+        dc::scene::set_city(m.boxes, m.clusters);
+        home = dc::Camera{};
+        home.pitch = 0.8f;
+        // Если файлов мало, здания огромные: отъезжаем, чтобы влезли и крыши.
+        home.distance = 1550 + 2.1f * std::max(0.0f, m.clusters[0].top - 200);
+        // Ближний угол из-за перспективы крупнее, поэтому центр кадра чуть ближе к нам.
+        home.target = {std::sin(home.yaw) * 90, 0, std::cos(home.yaw) * 90};
+        home.max_distance = 2.6f * home.distance;
+        home.bound = 700;
+        hovered = dc::kNoBox;
+        select({});
+    }
+
+    // ---- Переходы между папками ----
+
+    // Входит в папку: она становится целым городом. then: к чему потом лететь.
+    void enter(dc::NodeId folder, dc::NodeId then = dc::kNoNode) {
+        if (folder == city->town.root && !town_later.pending()) {
+            if (then != dc::kNoNode) go_to(then);
+            else fly(home);
+            return;
+        }
+        if (tree()[folder].size == 0)
+            return tell("В этой папке нет файлов, которые занимают место.");
+        go_after = then;
+        build_town(folder);
+    }
+
+    void build_town(dc::NodeId folder) {
+        town_later = dc::Later<dc::Town>::run([disk = city->disk, folder] { return dc::build_town(*disk, folder); });
+        poll();
+        refresh();
+    }
+
+    void go_up() {
+        if (city->town.root != tree().root()) enter(tree()[city->town.root].parent);
+    }
+
+    void install(dc::Town next) {
+        const dc::Town old = std::exchange(city->town, std::move(next));
+        const Target keep = selected;
+        const dc::Camera before = camera;
+        show_town();
+        const dc::NodeId now = city->town.root;
+        // Камера продолжает смотреть туда же: район раздвигается до целого города
+        // или, наоборот, снова становится районом.
+        const auto district = [&](const dc::CityModel& m, dc::NodeId node) -> const dc::District* {
+            const auto d = m.district_of(m.locate(tree(), node).box);
+            return d != dc::CityModel::kNone && m.city.districts[d].node == node ? &m.city.districts[d] : nullptr;
+        };
+        dc::Camera from = before;
+        if (now != old.root) {
+            if (const auto* in = district(old.model, now)) from = dc::enter_district(before, *in);
+            else if (const auto* out = district(model(), old.root)) from = dc::leave_district(before, *out);
+            else from.target = home.target, from.distance = home.max_distance * 0.7f;
+        }
+        camera = home;
+        camera.yaw = from.yaw;
+        camera.pitch = from.pitch;
+        camera.target = from.target;
+        camera.shift({}); // не дальше границ
+        camera.distance = std::clamp(from.distance, home.min_distance, home.max_distance);
+        const dc::NodeId then = std::exchange(go_after, dc::kNoNode);
+        if (now == old.root) { // удалили файл: город тот же
+            if (keep && !tree()[keep.node].removed) select(keep);
+            flight.stop();
+            goal = camera;
+            wake();
+        } else if (then != dc::kNoNode) {
+            go_to(then);
+        } else {
+            fly(home);
+        }
+        refresh();
+    }
+
+    // Ведёт камеру к файлу или папке, где бы они ни были.
+    void go_to(dc::NodeId node) {
+        if (tree()[node].removed) return;
+        const auto place = model().locate(tree(), node);
+        if (place.box == dc::kNoBox && city->town.root != tree().root()) return enter(tree().root(), node);
+        select({node, false});
+        if (place.box != dc::kNoBox) fly_to(place.box);
+        refresh();
+    }
+
+    // ---- Поиск ----
+
+    void clear_search() {
+        query.clear();
+        found = {};
+        found_for.clear();
+        ++query_field;
+    }
+    std::string field_name() const { return "search" + std::to_string(query_field); }
+
+    void search(const std::string& text) {
+        query = text;
+        enter_pressed = false;
+        if (stop_search) *stop_search = true;
+        ui->set_scroll_offset("list", 0);
+        start_search();
+    }
+
+    void start_search() {
+        if (query.empty()) {
+            found = {};
+            found_for.clear();
+            found_later = {};
+        } else {
+            stop_search = std::make_shared<std::atomic<bool>>(false);
+            searching_for = query;
+            found_later = dc::Later<dc::Found>::run([disk = city->disk, text = dc::utf16(query), stop = stop_search] {
+                const std::shared_lock lock(disk->guard);
+                return dc::find_by_name(disk->tree, text, kFoundRows, stop.get());
+            });
+            poll();
+        }
+        refresh();
+    }
+
+    void go_to_first() {
+        if (!enter_pressed || found_later.pending()) return;
+        enter_pressed = false;
+        if (found_for == query && !found.best.empty()) go_to(found.best[0]);
+    }
+
+    // Буквы идут в поле поиска, а не в управление камерой.
+    bool typing() const { return screen == Screen::City && !removal && ui->text_input_focused(); }
+
+    // ---- Удаление ----
+
+    bool can_remove() const { return city->disk->demo || dc::platform::can_trash(); }
+
+    void ask_removal() {
+        if (!selected || selected.group || tree()[selected.node].directory || !can_remove()) return;
+        removal.emplace().node = selected.node;
+        removal->check.path = tree().path(selected.node);
+        if (city->disk->demo) { // выдуманный файл: проверять на диске нечего
+            removal->check.refusal = dc::TrashRefusal::None;
+            removal->check.size = tree()[selected.node].size;
+            removal->check.mtime = tree()[selected.node].mtime;
+            removal->step = Removal::Step::Ask;
+        } else {
+            check_later = dc::Later<dc::TrashCheck>::run(
+                [path = removal->check.path] { return dc::platform::check_trash(path); });
+            poll();
+        }
+        set_hovered(dc::kNoBox);
+        refresh();
+    }
+
+    void close_removal() {
+        if (!removal || removal->step == Removal::Step::Moving) return; // уже не остановить
+        check_later = {};
+        removal.reset();
+        refresh();
+    }
+
+    void confirm_removal() {
+        if (!removal || removal->step != Removal::Step::Ask) return;
+        removal->step = Removal::Step::Moving;
+        move_later = dc::Later<dc::TrashResult>::run([check = removal->check, demo = city->disk->demo] {
+            return demo ? dc::TrashResult{dc::TrashResult::State::Moved, dc::TrashRefusal::None}
+                        : dc::platform::move_to_trash(check);
+        });
+        poll();
+        refresh();
+    }
+
+    void refuse(dc::TrashRefusal why) {
+        removal->check.refusal = why;
+        removal->why = dc::refusal_text(removal->check);
+        removal->step = Removal::Step::Refused;
+        refresh();
+    }
+
+    void finish_removal(const dc::TrashResult& r) {
+        if (r.state == dc::TrashResult::State::Kept) return refuse(r.refusal);
+        const dc::NodeId node = removal->node;
+        const std::string name = "«" + dc::utf8(tree().name(node)) + "»";
+        const std::string size = dc::human(removal->check.size);
+        removal.reset();
+        {
+            const std::unique_lock lock(city->disk->guard);
+            city->disk->tree.remove_file(node);
+        }
+        if (city->disk->demo)
+            tell(name + " убран из города. Это демонстрация: на диске ничего не изменилось.");
+        else if (r.state == dc::TrashResult::State::Moved)
+            tell(name + " в корзине. Чтобы освободить " + size + ", очистите корзину.", true);
+        else
+            tell("Windows удалила " + name + ", но в корзине его нет.", true);
+        select({});
+        // Папка опустела: поднимаемся туда, где ещё что-то есть.
+        dc::NodeId root = town_later.pending() ? tree().root() : city->town.root;
+        while (root != tree().root() && tree()[root].size == 0) root = tree()[root].parent;
+        go_after = dc::kNoNode;
+        build_town(root);
+        if (!query.empty()) start_search();
+    }
+
+    // Короткое сообщение в углу, само исчезает.
+    void tell(std::string text, bool bin = false) {
+        notice = std::move(text);
+        notice_bin = bin;
+        if (notice_timer) ui->cancel_scheduled(notice_timer);
+        notice_timer = ui->schedule_after(12, [this] {
+            notice.clear();
+            notice_timer = 0;
+            refresh();
+        });
+        refresh();
+    }
+
+    void show_in_folder(dc::NodeId node) {
+        if (shell_later.pending()) return;
+        shell_later = dc::Later<bool>::run([path = tree().path(node)] { return dc::platform::show_in_folder(path); });
+        poll();
+    }
+    void open_trash() {
+        if (shell_later.pending()) return;
+        shell_later = dc::Later<bool>::run([] { return dc::platform::open_trash(); });
+        poll();
+    }
+
+    void rescan() {
+        open(city->disk->demo ? std::make_unique<dc::Loader>(tree()[tree().root()].file_count)
+                              : std::make_unique<dc::Loader>(tree().path(tree().root())));
+    }
+
     // Фоновые потоки не будят окно сами, поэтому спрашиваем их, пока есть кого.
     void poll() {
         if (polling) return;
         polling = true;
-        ui->schedule_after(kPoll, [this] {
+        const bool soon = town_later.pending() || found_later.pending() || check_later.pending() || move_later.pending();
+        ui->schedule_after(soon ? kPollSoon : kPoll, [this] {
             polling = false;
+            if (auto t = town_later.take()) install(std::move(*t));
+            if (auto f = found_later.take()) {
+                found = std::move(*f);
+                found_for = searching_for;
+                refresh();
+                go_to_first();
+            }
+            if (auto c = check_later.take(); c && removal) {
+                removal->check = std::move(*c);
+                if (removal->check.ok()) removal->step = Removal::Step::Ask;
+                else refuse(removal->check.refusal);
+                refresh();
+            }
+            if (auto r = move_later.take(); r && removal) finish_removal(*r);
+            if (auto ok = shell_later.take(); ok && !*ok) tell("Не удалось открыть папку.");
             if (auto d = drives_later.take()) {
                 drives = std::move(*d);
                 refresh();
@@ -165,7 +464,9 @@ struct View {
                 }
                 refresh();
             }
-            if (loader || drives_later.pending() || folder_later.pending()) poll();
+            if (loader || drives_later.pending() || folder_later.pending() || town_later.pending() ||
+                found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending())
+                poll();
         });
     }
 
@@ -173,11 +474,11 @@ struct View {
 
     std::optional<dc::PickIndex::Hit> hit_at(float x, float y) const {
         if (!city || screen != Screen::City) return std::nullopt;
-        return city->model.pick.hit(camera.ray(x, y, area.w, area.h));
+        return model().pick.hit(camera.ray(x, y, area.w, area.h));
     }
 
     void mark() {
-        dc::scene::set_marks(hovered, selected);
+        dc::scene::set_marks(hovered, selected_box);
         refresh();
     }
 
@@ -186,7 +487,7 @@ struct View {
     }
 
     void update_hover() {
-        const bool look = mouse_inside && !panning && !rotating && !flight.active();
+        const bool look = mouse_inside && !removal && !panning && !rotating && !flight.active();
         const auto h = look ? hit_at(mouse_x, mouse_y) : std::nullopt;
         set_hovered(h ? h->box : dc::kNoBox);
     }
@@ -198,19 +499,55 @@ struct View {
         last_click = twice ? -10 : now;
         last_click_x = x;
         last_click_y = y;
-        if (twice) return fly_to(selected);
+        if (twice && selected) {
+            const bool folder = selected.group || tree()[selected.node].directory;
+            return folder ? enter(selected.node) : fly_to(selected_box);
+        }
         const auto h = hit_at(x, y);
-        selected = h ? h->box : dc::kNoBox;
+        select(h ? target_of(h->box) : Target{});
+    }
+
+    Target target_of(std::uint32_t box) const {
+        const dc::CityModel& m = model();
+        if (const auto d = m.district_of(box); d != dc::CityModel::kNone) return {m.city.districts[d].node, false};
+        if (const auto b = m.building_of(box); b != dc::CityModel::kNone)
+            return {m.city.buildings[b].node, m.city.buildings[b].group};
+        return {};
+    }
+
+    void select(Target t) {
+        selected = t;
+        selected_box = dc::kNoBox;
+        group_items.clear();
+        if (t.group) {
+            const dc::City& c = model().city;
+            for (std::uint32_t i = 0; i < c.buildings.size(); ++i)
+                if (c.buildings[i].group && c.buildings[i].node == t.node) selected_box = model().building_box[i];
+            const dc::Node& dir = tree()[t.node];
+            for (std::uint32_t k = 0; k < dir.child_count; ++k) {
+                const dc::NodeId id = dir.first_child + k;
+                if (tree()[id].scanned_size < c.group_below && tree()[id].size > 0) group_items.push_back(id);
+            }
+            const auto top = group_items.begin() + std::ptrdiff_t(std::min<std::size_t>(group_items.size(), 6));
+            std::partial_sort(group_items.begin(), top, group_items.end(),
+                              [&](dc::NodeId a, dc::NodeId b) { return tree()[a].size > tree()[b].size; });
+            group_items.erase(top, group_items.end());
+        } else if (t) {
+            selected_box = model().locate(tree(), t.node).box;
+        }
         mark();
     }
 
     void fly_to(std::uint32_t box) {
         if (!city) return;
-        const dc::CityModel& m = city->model;
-        if (const auto d = m.district_of(box); d != dc::CityModel::kNone)
-            fly(d == 0 ? home : dc::frame_district(camera, m.city.districts[d]));
+        const dc::CityModel& m = model();
+        if (const auto d = m.district_of(box); d != dc::CityModel::kNone) {
+            const auto c = std::find_if(m.clusters.begin(), m.clusters.end(), [&](const auto& k) { return k.first_box == box; });
+            const float height = c == m.clusters.end() ? 0 : c->top - c->base;
+            fly(d == 0 ? home : dc::clear_view(m, dc::frame_district(camera, m.city.districts[d], height), box));
+        }
         else if (m.building_of(box) != dc::CityModel::kNone)
-            fly(dc::frame_box(camera, m.boxes[box]));
+            fly(dc::clear_view(m, dc::frame_box(camera, m.boxes[box]), box));
     }
 
     void fly(const dc::Camera& to) {
@@ -249,7 +586,7 @@ struct View {
 
     // Движение с клавиатуры. Скорость растёт с высотой: издалека быстрее.
     bool drive(float dt) {
-        if (screen != Screen::City || panning) return false;
+        if (screen != Screen::City || panning || removal || typing()) return false;
         const auto m = dc::platform::held_moves();
         if (!m) return false;
         const float step = goal.distance * (m.fast ? 1.5f : 0.5f) * dt /
@@ -288,8 +625,7 @@ struct View {
             sample_time = now;
             sample_frames = frames;
         }
-        if (options.smoke_seconds > 0 && city && now - shown_at > options.smoke_seconds)
-            return finish_smoke();
+        if (options.smoke_seconds > 0 && city && smoke(now - shown_at)) return finish_smoke();
 
         if (moving || flight.active() || spinning || panning || rotating) {
             ui->schedule_after(0.0f, [this] { tick(); });
@@ -299,16 +635,40 @@ struct View {
         }
     }
 
+    // Пробный запуск заодно входит в район, ищет файл и возвращается.
+    bool smoke(double seconds) {
+        const double share = seconds / options.smoke_seconds;
+        const auto& districts = model().city.districts;
+        if (smoke_step == 0 && share > 0.4) {
+            ++smoke_step;
+            if (districts.size() > 1) enter(districts[1].node);
+        } else if (smoke_step == 1 && share > 0.6 && !town_later.pending()) {
+            ++smoke_step;
+            smoke_inside = city->town.root != tree().root();
+            search(dc::utf8(tree().name(tree().largest_files(1)[0])));
+        } else if (smoke_step == 2 && share > 0.75 && !found_later.pending()) {
+            ++smoke_step;
+            smoke_found = found.files;
+            enter(tree().root(), found.best.empty() ? dc::kNoNode : found.best[0]);
+        }
+        return smoke_step == 3 && share > 1 && !town_later.pending();
+    }
+    bool smoke_inside = false;
+    std::uint64_t smoke_found = 0;
+
     void finish_smoke() {
         const auto s = dc::scene::stats();
         const auto centre = hit_at(area.w / 2, area.h / 2);
-        const bool ok = s.frames > 3 && s.uploads == 1 && s.boxes > 0 && centre && !surface->failed();
+        const bool ok = s.frames > 3 && s.uploads == 3 && s.boxes > 0 && centre && !surface->failed() &&
+                        smoke_inside && smoke_found > 0 && selected && city->town.root == tree().root();
         std::fprintf(stderr, "smoke: frames=%llu uploads=%llu boxes=%u size=%ux%u pick=%d failed=%d\n",
                      (unsigned long long)s.frames, (unsigned long long)s.uploads, s.boxes,
                      s.pixel_width, s.pixel_height, int(centre.has_value()), int(surface->failed()));
         std::fprintf(stderr, "smoke: buildings=%zu files=%llu bytes=%llu denied=%llu\n",
-                     city->model.city.buildings.size(), (unsigned long long)city->scan.files,
-                     (unsigned long long)city->scan.bytes, (unsigned long long)city->scan.denied);
+                     model().city.buildings.size(), (unsigned long long)city->disk->scan.files,
+                     (unsigned long long)city->disk->scan.bytes, (unsigned long long)city->disk->scan.denied);
+        std::fprintf(stderr, "smoke: entered=%d found=%llu selected=%d\n", int(smoke_inside),
+                     (unsigned long long)smoke_found, int(bool(selected)));
         exit_code = ok ? 0 : 3;
         ui->window_close();
     }
@@ -395,60 +755,29 @@ struct View {
 
     // ---- Интерфейс ----
 
-    static Element label(const std::string& s, float size, std::uint32_t color) {
-        Element e = text(s);
-        e.text_size(size).text_color(rgb(color)).text_selectable(false);
-        return e;
-    }
-
-    static Element card() {
-        Element c = div();
-        c.flex_col().gap(8).px(16).py(14).rounded(14);
-        c.bg(rgba(0x0A0F22, 214)).border(1.0f, rgba(0x9FE8FF, 51));
-        c.ignore_drag(); // иначе сдвиг города перехватит нажатия на кнопки
-        return c;
-    }
-
-    static Element button(const std::string& name, bool active, std::function<void()> action) {
-        Element box = div();
-        box.flex().items_center().px(12).py(7).rounded(9);
-        box.bg(active ? rgb(0x9FE8FF) : rgba(0x9FE8FF, 34));
-        box.cursor(Cursor::Hand).on_click(std::move(action));
-        box.child(label(name, 13, active ? 0x0B0E1A : 0xDDE6FF));
-        return box;
-    }
-
-    // Слой на всё окно, который ставит карточку по центру.
-    static Element centered(Element&& content) {
-        Element layer = div();
-        layer.absolute().top(0).left(0).size_full().flex().items_center().justify_center();
-        layer.child(std::move(content));
-        return layer;
-    }
-
     Element start_card() {
         Element c = card();
         c.w(px(440)).gap(12).px(24).py(22);
-        c.child(label("DiskCity", 26, 0xEAF2FF));
+        c.child(label("DiskCity", 26, kBright));
         c.child(label("Выберите диск или папку. Программа читает только список файлов: "
-                      "сами файлы она не открывает и не меняет.", 13, 0x9FB0D8));
-        if (!message.empty()) c.child(label(message, 14, 0xFFB03A));
-        if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, 0x9FB0D8));
+                      "сами файлы она не открывает и не меняет.", 13, kDim));
+        if (!message.empty()) c.child(label(message, 14, kWarn));
+        if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, kDim));
         for (const auto& d : drives) {
             Element row = div();
             row.flex().items_center().justify_between().px(14).py(10).rounded(10);
             row.bg(rgba(0x9FE8FF, 28)).cursor(Cursor::Hand);
             row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root)); });
             row.child(label(dc::utf8(d.root) + (d.label.empty() ? "" : "  " + dc::utf8(d.label)), 15,
-                            0xEAF2FF));
+                            kBright));
             if (d.total)
-                row.child(label("занято " + dc::human(d.used) + " из " + dc::human(d.total), 13, 0x9FB0D8));
+                row.child(label("занято " + dc::human(d.used) + " из " + dc::human(d.total), 13, kDim));
             c.child(row);
         }
         Element row = div();
         row.flex().gap(8);
         const bool choosing = folder_later.pending();
-        row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", !choosing, [this] {
+        row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", choosing ? Look::Quiet : Look::Main, [this] {
             if (folder_later.pending()) return;
             message = dc::platform::no_folder_dialog();
             if (!message.empty()) return refresh();
@@ -456,7 +785,7 @@ struct View {
             poll();
             refresh();
         }));
-        if (city) row.child(button("Назад к городу", false, [this] { back_to_city(); }));
+        if (city) row.child(button("Назад к городу", Look::Quiet, [this] { back_to_city(); }));
         c.child(row);
         return c;
     }
@@ -467,7 +796,7 @@ struct View {
         const dc::ScanProgress p = loader->progress();
         const std::uint64_t used = loader->used_bytes();
         const bool building = loader->state() == dc::Loader::State::Building;
-        c.child(label(building ? "Строю город…" : "Сканирую…", 20, 0xEAF2FF));
+        c.child(label(building ? "Строю город…" : "Сканирую…", 20, kBright));
         if (used > 0) {
             const float share = building ? 1.0f : std::min(0.99f, float(double(p.bytes) / double(used)));
             Element track = div(), fill = div();
@@ -476,12 +805,12 @@ struct View {
             track.child(fill);
             c.child(track);
         }
-        c.child(label(dc::files_count(p.files) + "  ·  " + dc::human(p.bytes), 15, 0xEAF2FF));
-        Element where = label(dc::utf8(p.current), 12, 0x9FB0D8);
+        c.child(label(dc::files_count(p.files) + "  ·  " + dc::human(p.bytes), 15, kBright));
+        Element where = label(dc::utf8(p.current), 12, kDim);
         where.w(px(392)).ellipsis();
         c.child(where);
         Element row = div();
-        row.flex().child(button("Отмена (Esc)", false, [this] { cancel_loading(); }));
+        row.flex().child(button("Отмена (Esc)", Look::Quiet, [this] { cancel_loading(); }));
         c.child(row);
         return c;
     }
@@ -491,72 +820,245 @@ struct View {
         show_start();
     }
 
+    // Путь от диска до папки, в которой мы сейчас. Щелчок поднимает на этот уровень.
+    Element breadcrumbs() {
+        std::vector<dc::NodeId> chain;
+        for (dc::NodeId i = city->town.root; i != dc::kNoNode; i = tree()[i].parent) chain.push_back(i);
+        std::reverse(chain.begin(), chain.end());
+        Element r = strip(4);
+        r.wrap().max_w(px(528));
+        for (std::size_t i = 0; i < chain.size(); ++i) {
+            if (chain.size() > 6 && i == 2) { // середину длинного пути прячем
+                i = chain.size() - 3;
+                r.child(label("›", 15, kDim)).child(label("…", 15, kDim));
+                continue;
+            }
+            const bool last = i + 1 == chain.size();
+            if (i > 0) r.child(label("›", 15, kDim));
+            Element crumb = div();
+            crumb.px(5).py(2).rounded(6).max_w(px(last ? 400 : 200));
+            Element name = label(dc::utf8(tree().name(chain[i])), last ? 17 : 15, last ? kBright : 0x9FE8FF);
+            name.max_w(px(last ? 390 : 190)).ellipsis();
+            crumb.child(name);
+            if (!last) {
+                crumb.bg(rgba(0x9FE8FF, 24)).cursor(Cursor::Hand);
+                crumb.on_click([this, node = chain[i]] { enter(node); });
+            }
+            r.child(crumb);
+        }
+        return r;
+    }
+
     Element summary_card() {
-        const dc::Node& root = city->tree[city->tree.root()];
+        const dc::Node& root = tree()[city->town.root];
+        const dc::ScanProgress& scan = city->disk->scan;
         Element c = card();
         c.absolute().top(16).left(16).max_w(px(560));
-        Element name = label(dc::utf8(city->tree.path(city->tree.root())), 17, 0xEAF2FF);
-        name.max_w(px(528)).ellipsis();
-        c.child(name);
-        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 13, 0x9FB0D8));
-        if (const auto n = city->scan.denied + city->scan.failed)
-            c.child(label("Не удалось прочитать папок: " + dc::grouped(n), 12, 0x9FB0D8));
-        if (const auto n = city->scan.cloud_files)
-            c.child(label("Только в облаке, без размера: " + dc::files_count(n), 12, 0x9FB0D8));
-        Element row = div();
-        row.flex().gap(8);
-        row.child(button("Весь город", false, [this] { fly(home); }));
-        row.child(button("Другая папка", false, [this] { show_start(); }));
-        c.child(row);
+        c.child(breadcrumbs());
+        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 14, kText));
+        std::string left_out; // что не вошло в размер
+        if (const auto n = scan.denied + scan.failed) left_out = "Не прочитано: " + dc::folders_count(n);
+        if (const auto n = scan.cloud_files)
+            left_out += (left_out.empty() ? "Только в облаке: " : "  ·  только в облаке: ") + dc::files_count(n);
+        if (!left_out.empty()) c.child(label(left_out, 12, kDim));
+        Element r = strip();
+        if (city->town.root != tree().root()) r.child(button("Вверх", Look::Quiet, [this] { go_up(); }));
+        r.child(button("Общий вид", Look::Quiet, [this] { fly(home); }));
+        r.child(button("Обновить", Look::Quiet, [this] { rescan(); }));
+        r.child(button("Другая папка", Look::Quiet, [this] { show_start(); }));
+        c.child(r);
+        return c;
+    }
+
+    // Где лежит файл, считая от папки, в которой мы сейчас.
+    std::string place_of(dc::NodeId folder) const {
+        const dc::NodeId here = city->town.root;
+        if (folder == here) return "прямо в этой папке";
+        const std::u16string path = tree().path(folder);
+        if (!tree().inside(folder, here)) return dc::utf8(path);
+        std::size_t skip = tree().path(here).size();
+        while (skip < path.size() && (path[skip] == u'\\' || path[skip] == u'/')) ++skip;
+        return dc::utf8(path.substr(skip));
+    }
+
+    // Файл или папка в списке. Щелчок ведёт к ним камеру.
+    Element item_row(dc::NodeId id, float width, bool with_path) {
+        const dc::Node& n = tree()[id];
+        Element r = strip();
+        r.w(px(width)).px(6).py(4).rounded(8).cursor(Cursor::Hand);
+        if (selected == Target{id, false}) r.bg(rgba(0x9FE8FF, 45));
+        r.on_click([this, id] { go_to(id); });
+        Element dot = div();
+        dot.w(px(10)).h(px(10)).rounded(n.directory ? 5 : 3);
+        dot.bg(n.directory ? rgb(kDim) : rgb(dc::type_color(n.type)));
+        Element names = div();
+        const float text = width - 12 - 10 - 66 - 16;
+        names.flex_col().gap(1).w(px(text));
+        names.child(line(short_name(dc::utf8(tree().name(id)), 14, text), 14, kBright, text));
+        if (with_path) names.child(line(path_tail(place_of(n.parent), 12, text), 12, kDim, text));
+        Element size = label(n.cloud ? "в облаке" : dc::human(n.size), 13, kText);
+        size.w(px(66)).text_align(TextAlign::End);
+        r.child(dot).child(names).child(size);
+        return r;
+    }
+
+    Element search_card() {
+        constexpr float kInner = 360;
+        Element c = card();
+        c.absolute().top(16).right(16).px(12).py(12);
+        field::InputProps p;
+        p.name = field_name();
+        p.value = query;
+        p.placeholder = "Поиск по имени (Ctrl+F)";
+        p.width = query.empty() ? kInner : kInner - 42;
+        p.height = 36;
+        p.size = 14;
+        p.radius = 9;
+        p.background = "#141B33";
+        p.border_color = "#33476B";
+        p.text_color = "#EAF2FF";
+        p.placeholder_color = "#9FB0D8";
+        Element input = field::build(p);
+        input.on_text_change([this](const std::string& s) { search(s); });
+        input.on_enter([this] {
+            enter_pressed = true; // результат мог ещё не прийти
+            go_to_first();
+        });
+        input.on_escape([this] {
+            clear_search();
+            refresh();
+        });
+        Element top = strip();
+        top.child(input);
+        if (!query.empty())
+            top.child(button("×", Look::Quiet, [this] {
+                clear_search();
+                refresh();
+            }));
+        c.child(top);
+
+        const std::vector<dc::NodeId>& items = query.empty() ? city->town.largest : found.best;
+        std::string title;
+        if (query.empty()) {
+            title = city->town.root == tree().root() ? "Самые большие файлы" : "Самые большие в этой папке";
+        } else if (found_for.empty()) {
+            title = "Ищу…";
+        } else if (found.files + found.folders == 0) {
+            title = "Ничего не нашлось";
+        } else {
+            title = dc::files_count(found.files) + ", " + dc::human(found.bytes);
+            if (found.folders) title += "  ·  " + dc::folders_count(found.folders);
+            if (found.files + found.folders > items.size())
+                title += "\nПоказаны самые большие: " + std::to_string(items.size());
+        }
+        const bool open = list_open || !query.empty();
+        Element head = strip();
+        Element caption = label(title, 13, kDim);
+        caption.w(px(query.empty() ? kInner - 96 : kInner));
+        head.child(caption);
+        if (query.empty()) {
+            Element fold = div();
+            fold.w(px(88)).flex().justify_end();
+            fold.child(button(open ? "Свернуть" : "Показать", Look::Quiet, [this] { toggle(list_open); }));
+            head.child(fold);
+        }
+        c.child(head);
+        if (!open) return c;
+        Element list = div();
+        list.flex_col().gap(2).w(px(kInner));
+        list.max_h(px(std::max(120.0f, area.h - (help ? 470 : 224))));
+        list.scroll_enabled(true).scroll_key("list");
+        list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
+        for (const dc::NodeId id : items)
+            if (!tree()[id].removed) list.child(item_row(id, kInner - 10, true));
+        c.child(list);
+        return c;
+    }
+
+    void toggle(bool& what) {
+        what = !what;
+        refresh();
+    }
+
+    // Когда панели спрятаны, остаётся только способ их вернуть.
+    Element panels_pill() {
+        Element c = div();
+        c.absolute().bottom(16).right(16).ignore_drag().on_hover_move([](float, float) {});
+        c.child(button("Показать панели (Tab)", Look::Quiet, [this] { toggle(panels); }));
         return c;
     }
 
     Element legend() {
         Element c = card();
         c.absolute().bottom(16).right(16).gap(6).px(14).py(10);
-        Element row = div();
-        row.flex().items_center().gap(14);
-        for (int i = 0; i < dc::kFileTypeCount; ++i) {
+        Element types = strip(14);
+        // В узком окне цвета не помещаются рядом с карточкой файла.
+        const bool colors = help || !selected || area.w > 1020;
+        for (int i = 0; colors && i < dc::kFileTypeCount; ++i) {
             const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
-            Element item = div(), dot = div();
+            Element item = strip(6), dot = div();
             dot.w(px(10)).h(px(10)).rounded(3).bg(rgb(dc::type_color(type)));
-            item.flex().items_center().gap(6);
-            item.child(dot).child(label(dc::type_name(type), 12, 0xDDE6FF));
-            row.child(item);
+            item.child(dot).child(label(dc::type_name(type), 12, kText));
+            types.child(item);
         }
-        c.child(row);
-        c.child(label("Чем свежее файл, тем ярче здание", 11, 0x9FB0D8));
-        c.child(label("WASD: движение, с Shift быстрее  ·  Q и E: поворот", 11, 0x9FB0D8));
+        types.child(button(help ? "Скрыть (F1)" : "Управление", Look::Quiet, [this] { toggle(help); }));
+        if (help) {
+            const std::pair<const char*, const char*> rows[] = {
+                {"Щелчок", "выбрать здание или район"},
+                {"Двойной щелчок", "войти в папку, подлететь к файлу"},
+                {"Левая кнопка", "тянуть город"},
+                {"Правая кнопка", "вращать"},
+                {"Колесо", "ближе и дальше"},
+                {"WASD, Q и E", "движение и поворот, с Shift быстрее"},
+                {"Home", "общий вид"},
+                {"Backspace", "на папку выше"},
+                {"Tab", "спрятать или вернуть панели"},
+            };
+            c.child(label("Чем свежее файл, тем ярче здание.", 13, kText));
+            for (const auto& [what, does] : rows) {
+                Element row = strip(0);
+                row.child(line(what, 13, kBright, 130)).child(label(does, 13, kDim));
+                c.child(row);
+            }
+            Element meter = label(status, 12, kDim);
+            meter.key("status").w(px(400));
+            c.child(meter);
+        }
+        c.child(types);
         return c;
     }
 
     struct Facts {
-        std::string title, line, path;
+        std::string title, line;
     };
-    Facts facts(std::uint32_t box) const {
-        const dc::Tree& tree = city->tree;
-        const dc::CityModel& m = city->model;
+    Facts facts(Target t) const {
         Facts f;
-        if (const auto d = m.district_of(box); d != dc::CityModel::kNone) {
-            const dc::NodeId id = m.city.districts[d].node;
-            const dc::Node& n = tree[id];
-            f.title = (id == tree.root() ? "" : "Папка ") + dc::utf8(tree.name(id));
+        if (!t) return f;
+        const dc::Node& n = tree()[t.node];
+        if (t.group) {
+            std::uint64_t size = 0, files = 0;
+            const dc::City& c = model().city;
+            for (std::uint32_t k = 0; k < n.child_count; ++k) {
+                const dc::Node& child = tree()[n.first_child + k];
+                if (child.scanned_size >= c.group_below) continue;
+                size += child.size;
+                files += child.file_count;
+            }
+            f.title = "Ещё " + dc::files_count(files);
+            f.line = dc::human(size) + "  ·  мелкие файлы, показаны вместе";
+        } else if (n.directory) {
+            f.title = (t.node == tree().root() ? "" : "Папка ") + dc::utf8(tree().name(t.node));
             f.line = dc::human(n.size) + "  ·  " + dc::files_count(n.file_count);
-            f.path = dc::wrapped_path(tree.path(id), 56);
-        } else if (const auto i = m.building_of(box); i != dc::CityModel::kNone) {
-            const dc::Building& b = m.city.buildings[i];
-            f.title = b.group ? "Ещё " + dc::files_count(b.file_count) : dc::utf8(tree.name(b.node));
-            f.line = dc::human(b.size) + (b.group ? "  ·  мелкие файлы, показаны вместе"
-                                                  : std::string("  ·  ") + dc::type_of_file(b.type));
-            if (const std::string when = dc::date(b.mtime); !when.empty() && !b.group)
-                f.line += "  ·  изменён " + when;
-            f.path = dc::wrapped_path(tree.path(b.node), 56);
+        } else {
+            f.title = dc::utf8(tree().name(t.node));
+            f.line = (n.cloud ? "только в облаке" : dc::human(n.size)) + "  ·  " + dc::type_of_file(n.type);
+            if (const std::string when = dc::date(n.mtime); !when.empty()) f.line += "  ·  изменён " + when;
         }
         return f;
     }
 
     Element tooltip() {
-        const Facts f = facts(hovered);
+        const Facts f = facts(target_of(hovered));
         Element c = card();
         c.absolute().gap(3).px(12).py(8).rounded(10).max_w(px(420));
         c.ignore_pointer();
@@ -565,46 +1067,146 @@ struct View {
         else c.left(mouse_x + 16);
         if (mouse_y > area.h - 90) c.bottom(area.h - mouse_y + 10);
         else c.top(mouse_y + 18);
-        Element title = label(f.title, 14, 0xEAF2FF);
-        title.max_w(px(396)).ellipsis();
-        c.child(title).child(label(f.line, 12, 0x9FB0D8));
+        Element title = label(short_name(f.title, 14, 392), 14, kBright);
+        c.child(title).child(label(f.line, 13, kDim));
         return c;
     }
 
     Element selection_card() {
         const Facts f = facts(selected);
+        const dc::Node& n = tree()[selected.node];
+        const bool folder = selected.group || n.directory;
         Element c = card();
-        c.absolute().bottom(16).left(16).w(px(440));
-        Element title = label(f.title, 16, 0xEAF2FF);
-        title.w(px(408)).ellipsis();
-        Element path = label(f.path, 12, 0x9FB0D8);
+        c.w(px(440));
+        Element top = strip();
+        top.child(line(short_name(f.title, 16, 366), 16, kBright, 366)).child(button("×", Look::Quiet, [this] { select({}); }));
+        Element path = label(wrapped(dc::utf8(tree().path(selected.node)), 13, 404, 6), 13, kDim);
         path.w(px(408));
-        c.child(title).child(label(f.line, 13, 0xDDE6FF)).child(path);
-        Element row = div();
-        row.flex().gap(8);
-        row.child(button("Подлететь", false, [this] { fly_to(selected); }));
-        row.child(button("Снять выбор (Esc)", false, [this] { deselect(); }));
-        c.child(row);
+        c.child(top).child(label(f.line, 13, kText)).child(path);
+        const bool own = selected.group || model().locate(tree(), selected.node).own;
+        if (!own && !n.directory && n.size > 0)
+            c.child(label("Мелкий файл: стоит внутри здания «Ещё N файлов».", 12, kDim));
+        for (const dc::NodeId id : group_items) c.child(item_row(id, 408, false));
+        Element r = strip();
+        r.w(px(408));
+        if (folder && selected.node != city->town.root)
+            r.child(button("Войти", Look::Main, [this] { enter(selected.node); }));
+        if (!folder && n.parent != city->town.root)
+            r.child(button("Войти в папку", Look::Quiet, [this] { enter(tree()[selected.node].parent, selected.node); }));
+        if (folder && selected_box != dc::kNoBox) // к файлу ведёт двойной щелчок
+            r.child(button("Подлететь", Look::Quiet, [this] { fly_to(selected_box); }));
+        if (!city->disk->demo)
+            r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(selected.node); }));
+        if (!folder && can_remove()) r.child(spacer()).child(button("В корзину", Look::Danger, [this] { ask_removal(); }));
+        c.child(r);
         return c;
     }
 
-    void deselect() {
-        selected = dc::kNoBox;
-        mark();
+    Element notice_card() {
+        Element c = card();
+        c.w(px(440));
+        c.child(label(wrapped(notice, 14, 404), 14, kBright));
+        Element r = strip();
+        if (notice_bin && dc::platform::can_trash())
+            r.child(button("Открыть корзину", Look::Quiet, [this] { open_trash(); }));
+        r.child(button("Закрыть", Look::Quiet, [this] {
+            notice.clear();
+            refresh();
+        }));
+        c.child(r);
+        return c;
     }
 
-    bool key(int code) {
-        if (code == kEscape && screen == Screen::Loading) cancel_loading();
-        else if (code == kEscape && screen == Screen::Start && city) back_to_city();
-        else if (code == kEscape && screen == Screen::City && selected != dc::kNoBox) deselect();
-        else if (code == kHome && screen == Screen::City) fly(home);
-        else if (screen == Screen::City &&
-                 std::find(std::begin(kMoveKeys), std::end(kMoveKeys), code) != std::end(kMoveKeys)) {
-            // Дальше tick() сам смотрит, какие клавиши ещё зажаты.
-            if (!dc::platform::held_moves()) return false;
-            take_control();
-            wake();
-        } else return false;
+    Element removal_card() {
+        using Step = Removal::Step;
+        constexpr float kInner = 512;
+        const dc::TrashCheck& k = removal->check;
+        const bool refused = removal->step == Step::Refused;
+        Element c = card();
+        c.w(px(kInner + 48)).gap(12).px(24).py(22).bg(rgb(0x0A0F22));
+        c.child(label(refused ? "Файл не удалён" : "Переместить файл в корзину?", 20, kBright));
+        // Путь целиком: человек должен видеть, что именно удаляет.
+        Element path = label(wrapped(dc::utf8(k.path), 14, kInner - 16), 14, kText), box = div();
+        path.w(px(kInner - 12));
+        box.flex_col().w(px(kInner)).max_h(px(180)).scroll_enabled(true).scroll_key("removal path");
+        box.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
+        box.child(path);
+        c.child(box);
+        const auto paragraph = [&](const std::string& s, std::uint32_t color) {
+            Element e = label(wrapped(s, 14, kInner - 4), 14, color);
+            e.w(px(kInner));
+            c.child(e);
+        };
+        Element r = strip();
+        switch (removal->step) {
+        case Step::Checking:
+            paragraph("Проверяю файл…", kDim);
+            r.child(button("Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
+            break;
+        case Step::Ask: {
+            std::string facts = dc::human(k.size);
+            if (k.size >= 1024) facts += " (" + dc::grouped(k.size) + " Б)";
+            if (const std::string when = dc::date(k.mtime); !when.empty()) facts += "  ·  изменён " + when;
+            c.child(label(facts, 15, kBright));
+            if (city->disk->demo) paragraph("Это выдуманный файл: он исчезнет только из города.", kDim);
+            else paragraph("Файл можно будет вернуть из корзины. Место освободится, когда вы её очистите.", kDim);
+            if (k.synced)
+                paragraph("Файл лежит в облачной папке, например OneDrive. Он исчезнет из облака и на других "
+                          "ваших устройствах.", kWarn);
+            r.child(button("Отмена (Esc)", Look::Quiet, [this] { close_removal(); }));
+            r.child(button("В корзину", Look::Danger, [this] { confirm_removal(); }));
+            break;
+        }
+        case Step::Moving: paragraph("Перемещаю в корзину…", kDim); break;
+        case Step::Refused:
+            paragraph(removal->why, kWarn);
+            r.child(button("Понятно (Esc)", Look::Main, [this] { close_removal(); }));
+            if (!city->disk->demo)
+                r.child(button(dc::platform::show_in_folder_label(), Look::Quiet, [this] { show_in_folder(removal->node); }));
+            break;
+        }
+        c.child(r);
+        return c;
+    }
+
+    // Затемняет город и не пропускает к нему мышь.
+    Element removal_layer() {
+        Element layer = centered(removal_card());
+        layer.bg(rgba(0x05070F, 150)).ignore_drag().cursor(Cursor::Arrow);
+        layer.on_click([] {}).on_hover_move([](float, float) {}).on_wheel([](float, float) { return false; });
+        return layer;
+    }
+
+    bool key(int code, bool ctrl) {
+        if (removal) {
+            if (code == kEscape) close_removal();
+            return code != kEscape || removal.has_value();
+        }
+        if (screen == Screen::Loading && code == kEscape) return cancel_loading(), true;
+        if (screen == Screen::Start && code == kEscape && city) return back_to_city(), true;
+        if (screen != Screen::City) return false;
+        if (ctrl && code == 'F') panels = true, refresh();
+        if (ctrl && code == 'F') return ui->focus_edit(field_name()), true;
+        if (typing() || ctrl) return false; // Esc в поле ловит on_escape
+        switch (code) {
+        case kEscape:
+            if (selected) select({});
+            else if (!query.empty()) clear_search(), refresh();
+            else return false;
+            return true;
+        case kTab: toggle(panels); return true;
+        case kF1: panels = true, toggle(help); return true;
+        case kHome: fly(home); return true;
+        case kBackspace: go_up(); return true;
+        case kDelete: ask_removal(); return true;
+        case kF5: rescan(); return true;
+        default: break;
+        }
+        if (std::find(std::begin(kMoveKeys), std::end(kMoveKeys), code) == std::end(kMoveKeys)) return false;
+        // Дальше tick() сам смотрит, какие клавиши ещё зажаты.
+        if (!dc::platform::held_moves()) return false;
+        take_control();
+        wake();
         return true;
     }
 
@@ -612,7 +1214,7 @@ struct View {
         if (!ui) {
             ui = &host;
             host.add_global_key_handler([this](const GlobalKeyEvent& e) {
-                return KeyResult{.handled = e.pressed() && key(e.key)};
+                return KeyResult{.handled = e.pressed() && key(e.key, e.ctrl())};
             });
             if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
             else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path));
@@ -625,7 +1227,10 @@ struct View {
         world.custom_paint(surface);
         world.cursor(Cursor::Arrow);
         world.on_layout([this](Rect r) {
+            const bool resized = r.w != area.w || r.h != area.h;
             area = r;
+            // Высота списка и место для подписей зависят от окна.
+            if (resized) ui->schedule_after(0.0f, [this] { refresh(); });
             surface->resize(std::uint32_t(r.w + 0.5f), std::uint32_t(r.h + 0.5f));
         });
         if (screen == Screen::City) bind_mouse(world);
@@ -641,14 +1246,15 @@ struct View {
         if (screen == Screen::Start) root.child(centered(start_card()));
         if (screen == Screen::Loading) root.child(centered(loading_card()));
         if (screen == Screen::City) {
-            root.child(summary_card()).child(legend());
-            Element meter = label(status, 12, 0x9FB0D8);
-            meter.key("status").absolute().top(16).right(16).w(px(330));
-            meter.px(12).py(6).rounded(9).bg(rgba(0x0A0F22, 180));
-            meter.ignore_pointer();
-            root.child(meter);
-            if (selected != dc::kNoBox) root.child(selection_card());
-            if (hovered != dc::kNoBox) root.child(tooltip());
+            if (panels) root.child(summary_card()).child(search_card()).child(legend());
+            else root.child(panels_pill());
+            Element corner = div(); // сообщение, под ним карточка
+            corner.absolute().bottom(16).left(16).flex_col().gap(10);
+            if (!notice.empty()) corner.child(notice_card());
+            if (selected && panels) corner.child(selection_card());
+            root.child(corner);
+            if (hovered != dc::kNoBox && !removal) root.child(tooltip());
+            if (removal) root.child(removal_layer());
         }
         return root;
     }

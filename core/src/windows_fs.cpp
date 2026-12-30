@@ -20,13 +20,6 @@ namespace {
 
 const wchar_t* w(const std::u16string& s) { return reinterpret_cast<const wchar_t*>(s.c_str()); }
 
-// С префиксом \\?\ Windows не ограничивает путь 260 символами и не «исправляет»
-// имена с точкой или пробелом на конце.
-std::u16string extended(const std::u16string& path) {
-    if (path.starts_with(u"\\\\")) return u"\\\\?\\UNC\\" + path.substr(2);
-    return u"\\\\?\\" + path;
-}
-
 // По умолчанию Windows может прятать от программы, что файл лежит в облаке.
 // Просим показывать это честно; настройка действует на текущий поток.
 bool expose_placeholders() {
@@ -80,7 +73,7 @@ public:
         // OPEN_REPARSE_POINT: даже если папку только что подменили ссылкой,
         // откроется сама ссылка, а не то, куда она ведёт.
         const HANDLE dir = CreateFileW(
-            w(extended(path)), FILE_LIST_DIRECTORY,
+            w(extended_path(path)), FILE_LIST_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
             nullptr);
@@ -142,6 +135,11 @@ private:
 bool is_letter(char16_t c) { return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'); }
 
 } // namespace
+
+std::u16string extended_path(const std::u16string& path) {
+    if (path.starts_with(u"\\\\")) return u"\\\\?\\UNC\\" + path.substr(2);
+    return u"\\\\?\\" + path;
+}
 
 std::u16string normalize_root(std::u16string_view input) {
     constexpr std::u16string_view kSpace = u" \t\r\n\"";
