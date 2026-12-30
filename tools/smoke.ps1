@@ -19,6 +19,11 @@ function Save-Screen([string]$path) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $bmp.Save($path)
+    # Уменьшенная копия прямо в журнал: его можно прочитать и без артефакта.
+    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width * 0.75)), ([int]($b.Height * 0.75))
+    $ms = New-Object System.IO.MemoryStream
+    $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+    Write-Host "SHOT $(Split-Path $path -Leaf) $([Convert]::ToBase64String($ms.ToArray()))"
 }
 
 foreach ($count in 10000, 100000) {
@@ -26,8 +31,14 @@ foreach ($count in 10000, 100000) {
     $null = $p.Handle # без этого ExitCode останется пустым
     Start-Sleep 10
     try { Save-Screen "$Shots/cubes-$count.png" } catch { Write-Warning "Снимок не вышел: $_" }
-    if (-not $p.WaitForExit(60000)) {
+    if (-not $p.WaitForExit(30000)) {
+        $p.Refresh()
+        Write-Host "Окно: '$($p.MainWindowTitle)', процессор $($p.TotalProcessorTime.TotalSeconds) с"
+        Write-Host "Модули: $(($p.Modules | ForEach-Object ModuleName) -join ', ')"
+        foreach ($t in $p.Threads) { Write-Host "Поток $($t.Id): $($t.ThreadState) $($t.WaitReason) $($t.TotalProcessorTime.TotalSeconds) с" }
         $p.Kill()
+        $p.WaitForExit()
+        Write-Host "Журнал есть: $(Test-Path $log)"
         Get-Content $log -ErrorAction SilentlyContinue
         throw "DiskCity завис на $count кубах"
     }
