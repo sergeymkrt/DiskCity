@@ -34,6 +34,10 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           cmake --build out/core
           if ($LASTEXITCODE) { exit 1 }
+          $f = "$env:RUNNER_TEMP\probe"; mkdir $f | Out-Null
+          Copy-Item C:\Windows\explorer.exe $f
+          compact /c /exe:lzx "$f\explorer.exe" | ForEach-Object { "PROBE compact $_" }
+          ./out/core/bin/alloc_probe.exe $f "C:\Program Files" "C:\Program Files (x86)" "C:\Windows\System32"
           ctest --test-dir out/core --verbose
           if ($LASTEXITCODE) { exit 1 }
 

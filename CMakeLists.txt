@@ -41,6 +41,8 @@ if(WIN32)
     target_link_libraries(windows_test PRIVATE diskcity_core CldApi)
     add_test(NAME windows COMMAND windows_test)
 
+    add_executable(alloc_probe tests/alloc_probe.cpp)
+
     # Проверочная программа этапа 1.
     add_executable(DiskCityScan scan_tool/main.cpp scan_tool/plan.cpp app/DiskCity.manifest)
     target_link_libraries(DiskCityScan PRIVATE diskcity_core shell32 ole32)
