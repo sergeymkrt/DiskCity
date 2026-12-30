@@ -55,6 +55,7 @@ if(WIN32)
     add_executable(windows_trash_test tests/windows_trash_test.cpp app/DiskCity.manifest)
     target_link_libraries(windows_trash_test PRIVATE diskcity_core)
     add_test(NAME windows_trash COMMAND windows_trash_test)
+    set_tests_properties(windows_trash PROPERTIES TIMEOUT 120) # вдруг Windows откроет окно и будет ждать
 
     # Проверочная программа этапа 1.
     add_executable(DiskCityScan scan_tool/main.cpp scan_tool/plan.cpp app/DiskCity.manifest)

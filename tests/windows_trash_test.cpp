@@ -36,7 +36,31 @@ static int shell(const std::wstring& command) { return _wsystem((command + L" >n
 
 // ВРЕМЕННО: что делает Windows с нашими флагами без наших проверок.
 #include <shobjidl.h>
+#include <atomic>
+#include <thread>
+static void raw_now(const char* what, const std::wstring& path, DWORD extra);
 static void raw(const char* what, const std::wstring& path, DWORD extra) {
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::printf("   PROBE %s start\n", what);
+    std::thread([=] { raw_now(what, path, extra); *done = true; }).detach();
+    for (int i = 0; i < 100 && !*done; ++i) Sleep(100);
+    if (*done) return;
+    std::printf("   PROBE %s hangs, there %d\n", what, int(there(path)));
+    EnumWindows([](HWND w, LPARAM) -> BOOL {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        char t[200] = "";
+        GetWindowTextA(w, t, 200);
+        if (pid == GetCurrentProcessId() && IsWindowVisible(w)) {
+            std::printf("   PROBE window '%s'\n", t);
+            PostMessageW(w, WM_CLOSE, 0, 0);
+        }
+        return TRUE;
+    }, 0);
+    Sleep(2000);
+    std::printf("   PROBE %s after close: done %d, there %d\n", what, int(*done), int(there(path)));
+}
+static void raw_now(const char* what, const std::wstring& path, DWORD extra) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const HANDLE h = CreateFileW((L"\\\\?\\" + path).c_str(), FILE_READ_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, 0, nullptr);
     IFileOperation* op = nullptr;
@@ -90,6 +114,7 @@ static void probe(const fs::path& base) {
 }
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::error_code ec;
     const fs::path base = fs::temp_directory_path() / (L"DiskCity корзина 🏙 " + std::to_wstring(GetCurrentProcessId()));
     if (!fs::create_directory(base)) {
