@@ -3,7 +3,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#if defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -109,6 +108,9 @@ std::vector<Drive> drives() {
     return out;
 }
 
+std::string log_place() { return "%LOCALAPPDATA%\\DiskCity\\log.txt"; }
+std::string no_folder_dialog() { return {}; }
+
 std::u16string choose_folder() {
     std::u16string out;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -137,75 +139,3 @@ std::u16string normalize_path(const std::u16string& typed) { return normalize_ro
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_drive(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_windows_reader(); }
 } // namespace diskcity::platform
-
-#else // Linux: только для проверки окна, продукт выпускается под Windows.
-
-#include <X11/Xlib.h>
-#include <X11/keysym.h>
-
-#include <chrono>
-#include <filesystem>
-
-namespace diskcity::platform {
-namespace fs = std::filesystem;
-namespace {
-class PosixReader final : public DirectoryReader {
-public:
-    ListStatus list(const std::u16string& path, const std::function<bool(const Entry&)>& sink) override {
-        std::string native = fs::path(path).string();
-        for (char& c : native) c = c == '\\' ? '/' : c;
-        std::error_code ec;
-        fs::directory_iterator it(native, ec);
-        if (ec) return ec == std::errc::permission_denied ? ListStatus::Denied : ListStatus::NotFound;
-        for (; it != fs::directory_iterator(); it.increment(ec)) {
-            const auto name = it->path().filename().u16string();
-            Entry e{.name = name};
-            e.link = it->is_symlink(ec);
-            e.directory = !e.link && it->is_directory(ec);
-            if (!e.link && it->is_regular_file(ec)) {
-                e.size = it->file_size(ec);
-                e.mtime = std::chrono::duration_cast<std::chrono::seconds>(
-                              std::chrono::file_clock::to_sys(it->last_write_time(ec)).time_since_epoch()).count();
-            }
-            if (!sink(e)) break;
-        }
-        return ListStatus::Ok;
-    }
-};
-} // namespace
-
-void init_process() {}
-void show_error(const std::string& text) { std::fprintf(stderr, "DiskCity: %s\n", text.c_str()); }
-bool secondary_button_down() { return true; }
-double double_click_seconds() { return 0.4; }
-Moves held_moves() {
-    static Display* display = XOpenDisplay(nullptr);
-    Moves m;
-    if (!display) return m;
-    char keys[32];
-    XQueryKeymap(display, keys);
-    const auto down = [&](KeySym s) {
-        const KeyCode c = XKeysymToKeycode(display, s);
-        return float(keys[c / 8] >> (c % 8) & 1);
-    };
-    m.forward = down(XK_w) - down(XK_s);
-    m.right = down(XK_d) - down(XK_a);
-    m.turn = down(XK_e) - down(XK_q);
-    m.fast = down(XK_Shift_L) > 0;
-    return m;
-}
-std::vector<std::u16string> arguments(int argc, char** argv) {
-    std::vector<std::u16string> out;
-    for (int i = 1; i < argc; ++i) out.push_back(fs::path(argv[i]).u16string());
-    return out;
-}
-std::vector<Drive> drives() {
-    const auto s = fs::space("/");
-    return {{u"/usr", u"Система", s.capacity - s.free, s.capacity}, {u"/home", u"", 0, 0}};
-}
-std::u16string choose_folder() { return u"/usr/share"; }
-std::u16string normalize_path(const std::u16string& typed) { return typed; }
-std::uint64_t used_bytes(const std::u16string&) { return 0; }
-std::shared_ptr<DirectoryReader> disk_reader() { return std::make_shared<PosixReader>(); }
-} // namespace diskcity::platform
-#endif

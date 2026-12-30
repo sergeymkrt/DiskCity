@@ -58,7 +58,7 @@ std::string wrapped_path(std::u16string_view path, std::size_t columns) {
             used += second_half ? 0 : c >= 0x1100 ? 2 : 1;
             if (used > columns && end > 0) break;
             ++end;
-            if (path[end - 1] == u'\\' || path[end - 1] == u' ') soft = end;
+            if (path[end - 1] == u'\\' || path[end - 1] == u'/' || path[end - 1] == u' ') soft = end;
         }
         if (end < path.size() && soft > 0) end = soft;
         lines.push_back(path.substr(0, end));
