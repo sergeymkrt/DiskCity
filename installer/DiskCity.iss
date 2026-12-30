@@ -27,6 +27,7 @@ SetupMutex=DiskCity.Setup
 ; DiskCity закрываем сами, см. InitializeSetup. Это на случай открытого DiskCityScan.
 CloseApplications=yes
 RestartApplications=no
+SetupIconFile=..\app\DiskCity.ico
 UninstallDisplayIcon={app}\DiskCity.exe
 WizardStyle=modern
 Compression=lzma2/max

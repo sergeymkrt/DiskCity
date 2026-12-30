@@ -16,6 +16,8 @@ namespace diskcity::platform {
 
 void init_process();                     // журнал и выбор видеокарты
 std::string log_place();                 // где лежит журнал, для сообщений человеку
+std::string app_folder();                // где лежит программа, UTF-8, с чертой на конце
+void style_window();                     // тёмный заголовок в цвет окна; вызывать, когда окно уже есть
 void show_error(const std::string& text);
 std::vector<std::u16string> arguments(int argc, char** argv); // без имени программы
 bool secondary_button_down();            // правая или средняя кнопка мыши зажата

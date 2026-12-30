@@ -13,7 +13,10 @@
 
 namespace diskcity::widgets {
 
-inline constexpr std::uint32_t kBright = 0xEAF2FF, kText = 0xDDE6FF, kDim = 0x9FB0D8, kWarn = 0xFFB03A;
+inline constexpr std::uint32_t kBright = 0xF1F4FF, kText = 0xCFD8F6, kDim = 0x94A2CC, kWarn = 0xFFC061;
+// Голографические цвета рамок, кнопок и полос; тёмный для букв поверх них.
+inline constexpr std::uint32_t kCyan = 0x8FE9FF, kViolet = 0xC3A6FF, kPink = 0xFF9ADE, kInk = 0x0C0F22;
+inline constexpr std::uint32_t kGlass = 0x0B0E24;
 
 inline bamboo::Element label(const std::string& s, float size, std::uint32_t color) {
     bamboo::Element e = bamboo::text(s);
@@ -24,6 +27,26 @@ inline bamboo::Element label(const std::string& s, float size, std::uint32_t col
 inline bamboo::Element line(const std::string& s, float size, std::uint32_t color, float width) {
     bamboo::Element e = label(s, size, color);
     e.w(bamboo::px(width)).ellipsis();
+    return e;
+}
+
+// Жирнее обычного. Шрифт лежит в папке assets; без неё буквы останутся обычными.
+inline bamboo::Element strong(const std::string& s, float size, std::uint32_t color) {
+    bamboo::Element e = label(s, size, color);
+    e.font_family("Inter").font_weight(bamboo::FontWeight::SemiBold);
+    return e;
+}
+
+// Крупный заголовок и большие числа.
+inline bamboo::Element title(const std::string& s, float size, std::uint32_t color = kBright) {
+    bamboo::Element e = label(s, size, color);
+    e.font_family("Unbounded").font_weight(bamboo::FontWeight::SemiBold);
+    return e;
+}
+
+inline bamboo::Element icon(const char* svg, float size, std::uint32_t color) {
+    bamboo::Element e = bamboo::div();
+    e.w(bamboo::px(size)).h(bamboo::px(size)).shrink(0).icon_svg(svg).icon_tint(bamboo::rgb(color));
     return e;
 }
 
@@ -98,10 +121,28 @@ inline bamboo::Element strip(float gap = 8) {
     return e;
 }
 
+// Меняет вид элемента, пока на нём курсор.
+template <class Change>
+bamboo::Element& on_hover(bamboo::Element& e, Change change) {
+    bamboo::Style s = e.style();
+    change(s);
+    e.hover_style(s);
+    return e;
+}
+
+// Тёмное стекло с радужной кромкой. Без vibrancy(): поверх города BambouI
+// оставляет под размытием резкую картинку.
+inline bamboo::Element& glass(bamboo::Element& e, float radius) {
+    e.rounded(radius).bg_gradient(bamboo::rgba(0x161A40, 232), bamboo::rgba(kGlass, 238), 90);
+    e.border(1, bamboo::rgba(kCyan, 60));
+    e.border_gradient(bamboo::rgba(kCyan, 150), bamboo::rgba(kViolet, 70), bamboo::rgba(kPink, 120), 30);
+    return e;
+}
+
 inline bamboo::Element card() {
     bamboo::Element c = bamboo::div();
-    c.flex_col().gap(8).px(16).py(14).rounded(14);
-    c.bg(bamboo::rgba(0x0A0F22, 214)).border(1.0f, bamboo::rgba(0x9FE8FF, 51));
+    c.flex_col().gap(10).px(16).py(14);
+    glass(c, 18);
     c.ignore_drag(); // иначе сдвиг города перехватит нажатия на кнопки
     c.on_hover_move([](float, float) {}); // без этого наведение проходит сквозь карточку в город
     return c;
@@ -109,23 +150,94 @@ inline bamboo::Element card() {
 
 enum class Look { Quiet, Main, Danger };
 
-inline bamboo::Element button(const std::string& name, Look look, std::function<void()> action) {
+// Кнопка со значком. Без подписи получается квадратной.
+inline bamboo::Element button(const char* svg, const std::string& name, Look look, std::function<void()> action) {
     bamboo::Element box = bamboo::div();
-    box.flex().items_center().px(12).py(7).rounded(9);
-    box.bg(look == Look::Main     ? bamboo::rgb(0x9FE8FF)
-           : look == Look::Danger ? bamboo::rgb(0xFF7A9A)
-                                  : bamboo::rgba(0x9FE8FF, 34));
+    box.flex().items_center().justify_center().gap(7).h(bamboo::px(34)).shrink(0).rounded(11);
+    if (name.empty()) box.w(bamboo::px(34));
+    else box.px(13);
+    std::uint32_t ink = kInk;
+    if (look == Look::Main) {
+        box.bg_gradient(bamboo::rgb(kCyan), bamboo::rgb(kViolet), 20);
+        on_hover(box, [](bamboo::Style& s) {
+            s.gradient.from = bamboo::rgb(0xC4F5FF);
+            s.gradient.to = bamboo::rgb(kPink);
+        });
+    } else if (look == Look::Danger) {
+        box.bg_gradient(bamboo::rgb(0xFF9AC0), bamboo::rgb(0xFF6A8E), 20);
+        on_hover(box, [](bamboo::Style& s) {
+            s.gradient.from = bamboo::rgb(0xFFBDD6);
+            s.gradient.to = bamboo::rgb(0xFF86A4);
+        });
+    } else {
+        ink = kText;
+        box.bg(bamboo::rgba(0xA9B8FF, 26)).border(1, bamboo::rgba(0xA9B8FF, 36));
+        on_hover(box, [](bamboo::Style& s) {
+            s.bg = bamboo::rgba(0xA9B8FF, 58);
+            s.border_color = bamboo::rgba(kCyan, 150);
+        });
+    }
     box.cursor(bamboo::Cursor::Hand).on_click(std::move(action));
-    box.child(label(name, 13, look == Look::Quiet ? kText : 0x0B0E1A));
+    if (svg) box.child(icon(svg, 16, look == Look::Quiet ? kCyan : ink));
+    if (!name.empty()) box.child(strong(name, 13, ink));
     return box;
 }
 
-// Переключатель: один из нескольких рядом стоящих.
-inline bamboo::Element chip(const std::string& name, bool on, std::function<void()> action) {
+// Кнопка из одного значка, без фона: закрыть, свернуть.
+inline bamboo::Element small_button(const char* svg, std::function<void()> action) {
     bamboo::Element box = bamboo::div();
-    box.flex().items_center().px(9).py(5).rounded(8).cursor(bamboo::Cursor::Hand).on_click(std::move(action));
-    box.bg(on ? bamboo::rgb(0x9FE8FF) : bamboo::rgba(0x9FE8FF, 24));
-    box.child(label(name, 13, on ? 0x0B0E1A : kText));
+    box.flex().items_center().justify_center().w(bamboo::px(28)).h(bamboo::px(28)).shrink(0).rounded(9);
+    on_hover(box, [](bamboo::Style& s) { s.bg = bamboo::rgba(0xA9B8FF, 50); });
+    box.cursor(bamboo::Cursor::Hand).on_click(std::move(action));
+    box.child(icon(svg, 16, kDim));
+    return box;
+}
+
+// Переключатель: один из нескольких рядом стоящих. Обёртка для них: segments().
+inline bamboo::Element segment(const std::string& name, bool on, std::function<void()> action) {
+    bamboo::Element box = bamboo::div();
+    box.flex().items_center().justify_center().grow(1).h(bamboo::px(28)).rounded(9);
+    if (on) box.bg_gradient(bamboo::rgb(kCyan), bamboo::rgb(kViolet), 20);
+    else on_hover(box, [](bamboo::Style& s) { s.bg = bamboo::rgba(0xA9B8FF, 40); });
+    box.cursor(bamboo::Cursor::Hand).on_click(std::move(action));
+    box.child(on ? strong(name, 12.5f, kInk) : label(name, 12.5f, kText));
+    return box;
+}
+inline bamboo::Element segments(float width) {
+    bamboo::Element row = bamboo::div();
+    row.flex().items_center().gap(2).p(3).w(bamboo::px(width)).rounded(12);
+    row.bg(bamboo::rgba(0x04061A, 150)).border(1, bamboo::rgba(0xA9B8FF, 26));
+    return row;
+}
+
+// Значок на цветной плашке.
+inline bamboo::Element badge(const char* svg, float size, std::uint32_t color) {
+    bamboo::Element box = bamboo::div();
+    box.flex().items_center().justify_center().w(bamboo::px(size)).h(bamboo::px(size)).shrink(0).rounded(size * 0.3f);
+    box.bg(bamboo::rgba(color, 40)).border(1, bamboo::rgba(color, 90));
+    box.child(icon(svg, size * 0.54f, color));
+    return box;
+}
+
+// Полоса: какая часть занята или готова.
+inline bamboo::Element meter(float width, float height, float share, bamboo::Color from, bamboo::Color to) {
+    bamboo::Element track = bamboo::div(), fill = bamboo::div();
+    track.w(bamboo::px(width)).h(bamboo::px(height)).rounded(height / 2).bg(bamboo::rgba(0xA9B8FF, 34));
+    fill.w(bamboo::px(std::clamp(width * share, height, width))).h(bamboo::px(height)).rounded(height / 2);
+    fill.bg_gradient(from, to);
+    track.child(fill);
+    return track;
+}
+inline bamboo::Element meter(float width, float share) {
+    return meter(width, 6, share, bamboo::rgb(kCyan), bamboo::rgb(kPink));
+}
+
+// Клавиша в подсказке.
+inline bamboo::Element keycap(const std::string& name) {
+    bamboo::Element box = bamboo::div();
+    box.flex().items_center().justify_center().px(7).h(bamboo::px(22)).rounded(6);
+    box.bg(bamboo::rgba(0xA9B8FF, 30)).border(1, bamboo::rgba(0xA9B8FF, 60));
+    box.child(strong(name, 12, kBright));
     return box;
 }
 

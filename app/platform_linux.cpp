@@ -137,6 +137,12 @@ void init_process() {
 
 std::string log_place() { return log_path().string(); }
 
+std::string app_folder() {
+    std::error_code ec;
+    return fs::read_symlink("/proc/self/exe", ec).parent_path().string() + "/";
+}
+void style_window() {} // рамку рисует рабочий стол
+
 void show_error(const std::string& text) {
     std::fprintf(stderr, "DiskCity: %s\n", text.c_str());
     if (env("DISPLAY").empty() && env("WAYLAND_DISPLAY").empty()) return;

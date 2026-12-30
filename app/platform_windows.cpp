@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <string_view>
 
 namespace diskcity::platform {
 namespace {
@@ -67,6 +69,31 @@ void init_process() {
     // На ноутбуке с двумя видеокартами берём быструю. Явный выбор не трогаем.
     if (!std::getenv("BAMBOO_GPU_POWER") && !std::getenv("BAMBOO_GPU_ADAPTER"))
         _putenv_s("BAMBOO_GPU_POWER", "high");
+}
+
+std::string app_folder() {
+    wchar_t exe[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+    const auto folder = fs::path(std::wstring(exe, n)).parent_path().u8string();
+    return std::string(folder.begin(), folder.end()) + "\\";
+}
+
+void style_window() {
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM) -> BOOL {
+        wchar_t name[16] = L"";
+        if (GetWindowTextW(window, name, int(std::size(name))); std::wstring_view(name) != L"DiskCity") return TRUE;
+        // Номера из dwmapi.h для Windows 11: в старых SDK имён ещё нет. Windows 10
+        // понимает только первый, остальные вежливо отклоняет.
+        const auto set = [&](DWORD what, DWORD value) { return SUCCEEDED(DwmSetWindowAttribute(window, what, &value, sizeof value)); };
+        const bool dark = set(20, TRUE);                    // DWMWA_USE_IMMERSIVE_DARK_MODE
+        const bool colors = set(35, RGB(0x0B, 0x0E, 0x24)); // DWMWA_CAPTION_COLOR, как kGlass
+        set(36, RGB(0xF1, 0xF4, 0xFF));                     // DWMWA_TEXT_COLOR
+        set(34, RGB(0x4A, 0x4F, 0x8C));                     // DWMWA_BORDER_COLOR
+        std::fprintf(stderr, "window: dark title %d, title colour %d\n", int(dark), int(colors));
+        // Windows 10 сама не перерисовывает заголовок уже открытого окна.
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        return TRUE;
+    }, 0);
 }
 
 void show_error(const std::string& text) {
