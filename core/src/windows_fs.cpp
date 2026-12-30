@@ -41,12 +41,14 @@ bool is_link(DWORD attributes, DWORD tag) {
     return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(tag);
 }
 
-// Перечисление такой папки заставило бы облако прислать список файлов.
-// Тот же бит у обычной папки означает расширенные атрибуты, поэтому смотрим и
-// на точку повторного анализа, если Windows её показывает.
+// Список файлов такой папки ещё не получен, и её чтение заставило бы облако его
+// прислать. Папки, которые OneDrive уже показывает, этого признака не имеют.
+// RECALL_ON_OPEN у обычной папки означает расширенные атрибуты, поэтому с ним
+// смотрим и на точку повторного анализа, если Windows её показывает.
 bool is_cloud_folder(DWORD attributes, bool exposed) {
-    return (attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN) &&
-           (!exposed || (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+    return (attributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) ||
+           ((attributes & FILE_ATTRIBUTE_RECALL_ON_OPEN) &&
+            (!exposed || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)));
 }
 
 bool is_cloud_file(DWORD attributes) {
