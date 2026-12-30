@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 
 #ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
 #define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
@@ -65,6 +66,11 @@ ListStatus status_of(DWORD error) {
     }
 }
 
+struct Closer {
+    HANDLE h;
+    ~Closer() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+};
+
 class WindowsReader final : public DirectoryReader {
 public:
     ListStatus list(const std::u16string& path,
@@ -78,10 +84,7 @@ public:
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
             nullptr);
         if (dir == INVALID_HANDLE_VALUE) return status_of(GetLastError());
-        struct Closer {
-            HANDLE h;
-            ~Closer() { CloseHandle(h); }
-        } closer{dir};
+        const Closer closer{dir};
 
         FILE_ATTRIBUTE_TAG_INFO self{};
         if (GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &self, sizeof self)) {
@@ -132,6 +135,71 @@ private:
     }
 };
 
+bool file_info(HANDLE h, FileInfo& out) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_ID_INFO id{};
+    if (!GetFileInformationByHandle(h, &info) || !GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof id)) return false;
+    // Содержимое не на диске: чтение заставило бы облако его прислать.
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || is_cloud_file(info.dwFileAttributes) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_RECALL_ON_OPEN))
+        return false;
+    out.length = std::uint64_t(info.nFileSizeHigh) << 32 | info.nFileSizeLow;
+    out.written = std::uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32 | info.ftLastWriteTime.dwLowDateTime;
+    out.volume = id.VolumeSerialNumber;
+    static_assert(sizeof id.FileId == sizeof out.id);
+    std::memcpy(out.id.data(), &id.FileId, sizeof out.id);
+    return true;
+}
+
+class WindowsFile final : public OpenFile {
+public:
+    explicit WindowsFile(HANDLE h) : file_{h} {}
+    bool info(FileInfo& out) const override { return file_info(file_.h, out); }
+    bool read(std::uint64_t from, std::span<std::byte> out) override {
+        while (!out.empty()) {
+            OVERLAPPED at{};
+            at.Offset = DWORD(from);
+            at.OffsetHigh = DWORD(from >> 32);
+            DWORD got = 0;
+            if (!ReadFile(file_.h, out.data(), DWORD(std::min<std::size_t>(out.size(), 1u << 30)), &got, &at) || got == 0)
+                return false;
+            from += got;
+            out = out.subspan(got);
+        }
+        return true;
+    }
+
+private:
+    Closer file_;
+};
+
+class WindowsFileReader final : public FileReader {
+public:
+    std::unique_ptr<OpenFile> open(const std::u16string& path) override {
+        static thread_local const bool exposed = expose_placeholders();
+        (void)exposed;
+        const std::u16string full = extended_path(path);
+        const auto get = [&](DWORD access, DWORD flags) {
+            return CreateFileW(w(full), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               OPEN_EXISTING, flags | FILE_FLAG_OPEN_NO_RECALL, nullptr);
+        };
+        // Сначала смотрим на сам файл, не читая: ссылки и облачные файлы отсеиваются здесь.
+        const Closer look{get(FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)};
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        FileInfo before, now;
+        if (look.h == INVALID_HANDLE_VALUE || !GetFileInformationByHandleEx(look.h, FileAttributeTagInfo, &tag, sizeof tag) ||
+            is_link(tag.FileAttributes, tag.ReparseTag) || !file_info(look.h, before))
+            return nullptr;
+        // Читаем уже без OPEN_REPARSE_POINT: с ним у файлов, сжатых самой Windows,
+        // вместо содержимого могли бы прийти нули, и разные файлы совпали бы.
+        const HANDLE h = get(GENERIC_READ, FILE_FLAG_SEQUENTIAL_SCAN);
+        if (h == INVALID_HANDLE_VALUE) return nullptr;
+        auto file = std::make_unique<WindowsFile>(h);
+        if (!file->info(now) || !now.same_file(before)) return nullptr;
+        return file;
+    }
+};
+
 bool is_letter(char16_t c) { return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'); }
 
 } // namespace
@@ -170,6 +238,7 @@ std::u16string normalize_root(std::u16string_view input) {
 }
 
 std::shared_ptr<DirectoryReader> make_windows_reader() { return std::make_shared<WindowsReader>(); }
+std::shared_ptr<FileReader> make_windows_file_reader() { return std::make_shared<WindowsFileReader>(); }
 
 std::uint64_t used_bytes_of_drive(const std::u16string& root) {
     if (root.size() != 3 || root[1] != u':') return 0;

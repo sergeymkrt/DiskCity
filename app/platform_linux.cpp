@@ -213,6 +213,10 @@ std::u16string choose_folder() {
 std::u16string normalize_path(const std::u16string& typed) { return normalize_linux_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_mount(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_linux_reader(); }
+std::shared_ptr<FileReader> file_reader() { return make_linux_file_reader(); }
+std::vector<std::u16string> system_folders() {
+    return {u"/bin", u"/boot", u"/etc", u"/lib", u"/lib32", u"/lib64", u"/opt", u"/sbin", u"/snap", u"/usr", u"/var/lib"};
+}
 
 // Корзины Linux программа пока не умеет: кнопки удаления нет.
 bool can_trash() { return false; }

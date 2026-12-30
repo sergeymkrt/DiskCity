@@ -9,10 +9,33 @@
 namespace diskcity {
 
 Town build_town(const Disk& disk, NodeId root) {
-    constexpr std::size_t kLargest = 20;
+    constexpr std::size_t kLargest = 20, kListed = 60;
     const std::shared_lock lock(disk.guard);
     return {root, make_city_model(build_city(disk.tree, root), std::time(nullptr)),
-            disk.tree.largest_files(kLargest, root)};
+            disk.tree.largest_files(kLargest, root),
+            make_overview(disk.tree, root, disk.system, std::time(nullptr), kListed)};
+}
+
+Duplicates search_duplicates(const Disk& disk, NodeId folder, DuplicateProgress& progress) {
+    constexpr std::uint64_t kSmallest = 1 << 20; // мелочь места почти не занимает
+    std::vector<Candidate> files;
+    {
+        const std::shared_lock lock(disk.guard);
+        files = duplicate_candidates(disk.tree, folder, disk.system, kSmallest);
+    }
+    const auto reader = disk.demo ? make_demo_reader(files) : platform::file_reader();
+    Duplicates out = find_duplicates(files, *reader, progress);
+    out.folder = folder;
+    return out;
+}
+
+std::u16string living_twin(const std::vector<Twin>& twins) {
+    const auto reader = platform::file_reader();
+    for (const Twin& t : twins) {
+        FileInfo now;
+        if (const auto f = reader->open(t.path); f && f->info(now) && now == t.info) return t.path;
+    }
+    return {};
 }
 
 struct Loader::Shared {
@@ -41,6 +64,7 @@ struct Loader::Shared {
         ready->disk->tree = std::move(tree);
         ready->disk->scan = p;
         ready->disk->demo = demo;
+        if (!demo) ready->disk->system = find_folders(ready->disk->tree, platform::system_folders());
         ready->town = build_town(*ready->disk, ready->tree().root());
         if (ready->town.model.city.buildings.empty())
             return finish(State::Failed, "Здесь нет файлов, которые занимают место.");

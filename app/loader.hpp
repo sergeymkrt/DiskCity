@@ -2,6 +2,8 @@
 #pragma once
 
 #include <diskcity/city_model.hpp>
+#include <diskcity/duplicates.hpp>
+#include <diskcity/overview.hpp>
 #include <diskcity/scanner.hpp>
 
 #include <atomic>
@@ -56,6 +58,7 @@ struct Disk {
     Tree tree;
     ScanProgress scan;
     bool demo = false; // файлы выдуманные
+    std::vector<NodeId> system; // системные папки: лишнего в них не ищем
     mutable std::shared_mutex guard;
 };
 
@@ -64,8 +67,20 @@ struct Town {
     NodeId root = 0;
     CityModel model;
     std::vector<NodeId> largest; // самые большие файлы внутри
+    Overview overview;           // типы, старые файлы, кэш
 };
 Town build_town(const Disk& disk, NodeId root);
+
+// Ищет одинаковые файлы внутри папки. Читает содержимое, поэтому может идти долго.
+Duplicates search_duplicates(const Disk& disk, NodeId folder, DuplicateProgress& progress);
+
+// Копия файла, который собираются удалить.
+struct Twin {
+    std::u16string path;
+    FileInfo info;
+};
+// Путь первой копии, которая всё ещё на месте и не менялась. Пусто, если таких нет.
+std::u16string living_twin(const std::vector<Twin>& twins);
 
 struct LoadedCity {
     std::shared_ptr<Disk> disk;

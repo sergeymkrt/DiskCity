@@ -132,12 +132,41 @@ static void mounts() {
     check(points("40 1 0:40 / / rw - overlay overlay rw\n") == "/ ", "root is always shown");
 }
 
+// Одинаковые файлы на настоящем диске.
+static void copies(const fs::path& root) {
+    const auto put = [&](const char* name, char middle) {
+        std::string text(3000000, 'a');
+        text[1500000] = middle;
+        std::ofstream(root / name, std::ios::binary) << text;
+    };
+    put("один", 'a');
+    put("два", 'a');
+    put("другой", 'b');
+    fs::create_hard_link(root / "один", root / "второе имя");
+    fs::create_symlink(root / "один", root / "ссылка");
+    ::sync();
+    const auto reader = make_linux_file_reader();
+    check(!reader->open(from_native((root / "ссылка").string())), "a link is not opened for reading");
+    check(!reader->open(from_native(root.string())), "a folder is not opened for reading");
+    Scan s(from_native(root.string()), make_linux_reader());
+    check(wait_for(s) == ScanState::Done, "folder with copies is scanned");
+    const auto tree = s.take_tree();
+    const auto candidates = duplicate_candidates(*tree, 0, {}, 1 << 20);
+    check(candidates.size() == 4, "four files of one size");
+    DuplicateProgress progress;
+    const Duplicates d = find_duplicates(candidates, *reader, progress);
+    check(d.finished && d.unread == 0 && d.groups.size() == 1 && d.groups[0].copies.size() == 2,
+          "one pair of copies: neither a hard link nor a near copy counts");
+}
+
 int main() {
     names();
     mounts();
     std::string dir = (fs::temp_directory_path() / "diskcity-test-XXXXXX").string();
     if (!::mkdtemp(dir.data())) return 1;
     scan(dir);
+    fs::create_directory(fs::path(dir) / "копии");
+    copies(fs::path(dir) / "копии");
     std::error_code ec;
     fs::remove_all(dir, ec);
     check(!fs::exists(dir), "temporary folder is removed");
