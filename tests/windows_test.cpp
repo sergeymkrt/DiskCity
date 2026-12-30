@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #if defined(_MSC_VER)
+#include <winternl.h> // NTSTATUS для cfapi.h
 #include <cfapi.h>
 #endif
 
