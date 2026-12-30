@@ -1,7 +1,9 @@
 name: Сборка
 
+# Ветки собираются один раз, через pull request. Ветку без него можно собрать вручную.
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
 
