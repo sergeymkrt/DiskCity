@@ -1,0 +1,209 @@
+diff --git a/include/bamboo/gpu/Descriptors.hpp b/include/bamboo/gpu/Descriptors.hpp
+index 46cad06..3f878a0 100644
+--- a/include/bamboo/gpu/Descriptors.hpp
++++ b/include/bamboo/gpu/Descriptors.hpp
+@@ -48,6 +48,7 @@ struct PipelineDesc {
+     CullMode cull_mode = CullMode::None;
+     VertexBufferLayout vertex_layout{};
+     DepthState depth{};
++    uint32_t sample_count = 1;
+     std::string label{};
+ };
+ 
+diff --git a/include/bamboo/gpu/Device.hpp b/include/bamboo/gpu/Device.hpp
+index 4db8ceb..98f2431 100644
+--- a/include/bamboo/gpu/Device.hpp
++++ b/include/bamboo/gpu/Device.hpp
+@@ -82,7 +82,8 @@ public:
+     // GpuLimits::max_offscreen_dimension.
+     OffscreenTarget create_offscreen_target(uint32_t width, uint32_t height,
+                                             TextureFormat format = TextureFormat::RGBA8Unorm,
+-                                            bool with_depth = false) const;
++                                            bool with_depth = false,
++                                                              uint32_t samples = 1) const;
+     bool resize_offscreen_target(OffscreenTarget& target, uint32_t width, uint32_t height) const;
+ 
+     void write_buffer(const Buffer& buffer, uint64_t offset, std::span<const uint8_t> data) const;
+diff --git a/include/bamboo/native/native_surface_c.h b/include/bamboo/native/native_surface_c.h
+index 6b0bdee..f4a9d4b 100644
+--- a/include/bamboo/native/native_surface_c.h
++++ b/include/bamboo/native/native_surface_c.h
+@@ -330,7 +330,10 @@ typedef enum bamboo_native_gpu_texture_usage {
+     BAMBOO_NATIVE_GPU_TEXTURE_TEXTURE_BINDING = 1u << 1,
+     BAMBOO_NATIVE_GPU_TEXTURE_COPY_SRC = 1u << 2,
+     BAMBOO_NATIVE_GPU_TEXTURE_COPY_DST = 1u << 3,
+-    BAMBOO_NATIVE_GPU_TEXTURE_STORAGE_BINDING = 1u << 4
++    BAMBOO_NATIVE_GPU_TEXTURE_STORAGE_BINDING = 1u << 4,
++    /* DiskCity: with RENDER_ATTACHMENT, the texture gets its own 4x multisampled
++     * color and depth32 buffers; each pass resolves into the texture. */
++    BAMBOO_NATIVE_GPU_TEXTURE_MSAA4_DEPTH = 1u << 8
+ } bamboo_native_gpu_texture_usage;
+ 
+ typedef enum bamboo_native_gpu_shader_stage {
+@@ -441,7 +444,7 @@ typedef struct bamboo_native_gpu_pipeline_desc {
+     uint32_t blend;        /* bamboo_native_gpu_blend_mode */
+     uint32_t topology;     /* bamboo_native_gpu_topology */
+     uint32_t cull_mode;    /* bamboo_native_gpu_cull_mode */
+-    uint32_t reserved;
++    uint32_t sample_count; /* DiskCity: 0 or 1 = no multisampling, 4 for MSAA4_DEPTH */
+     uint64_t vertex_stride;
+     const bamboo_native_gpu_vertex_attribute* vertex_attributes;
+     uint32_t vertex_attribute_count;
+diff --git a/src/gpu/command.cpp b/src/gpu/command.cpp
+index dd77d82..a9059ea 100644
+--- a/src/gpu/command.cpp
++++ b/src/gpu/command.cpp
+@@ -38,7 +38,8 @@ wgpu::LoadOp to_wgpu(LoadOp op) {
+ 
+ // ── Device texture/offscreen helpers ───────────────────────────────────────
+ OffscreenTarget Device::create_offscreen_target(uint32_t width, uint32_t height,
+-                                                TextureFormat format, bool with_depth) const {
++                                                TextureFormat format, bool with_depth,
++                                                uint32_t samples) const {
+     OffscreenTarget out;
+     if (!valid() || width == 0 || height == 0) return out;
+     if (width > state_->limits.max_offscreen_dimension ||
+@@ -63,6 +64,15 @@ OffscreenTarget Device::create_offscreen_target(uint32_t width, uint32_t height,
+         hd.color = state_->device.CreateTexture(&td);
+         if (!hd.color) return false;
+         hd.color_view = hd.color.CreateView();
++        if (samples > 1) {
++            wgpu::TextureDescriptor md = td;
++            md.label = "bamboo gpu offscreen msaa";
++            md.usage = wgpu::TextureUsage::RenderAttachment;
++            md.sampleCount = samples;
++            wgpu::Texture msaa = state_->device.CreateTexture(&md);
++            if (!msaa) return false;
++            hd.msaa_view = msaa.CreateView();
++        }
+         hd.width = w;
+         hd.height = h;
+         hd.format = format;
+@@ -75,7 +85,7 @@ OffscreenTarget Device::create_offscreen_target(uint32_t width, uint32_t height,
+             dd.size = {w, h, 1};
+             dd.format = wgpu::TextureFormat::Depth32Float;
+             dd.mipLevelCount = 1;
+-            dd.sampleCount = 1;
++            dd.sampleCount = samples;
+             hd.depth = state_->device.CreateTexture(&dd);
+             if (!hd.depth) return false;
+             hd.depth_view = hd.depth.CreateView();
+@@ -323,6 +333,11 @@ RenderPass CommandEncoder::begin_render_pass(const OffscreenTarget& target,
+     color.view = th.color_view;
+     color.loadOp = to_wgpu(desc.color_load);
+     color.storeOp = wgpu::StoreOp::Store;
++    if (th.msaa_view) {
++        color.view = th.msaa_view;
++        color.resolveTarget = th.color_view;
++        color.storeOp = wgpu::StoreOp::Discard;
++    }
+     color.clearValue = {desc.clear.r, desc.clear.g, desc.clear.b, desc.clear.a};
+     wgpu::RenderPassDepthStencilAttachment depth{};
+     wgpu::RenderPassDescriptor pass_desc{};
+@@ -331,7 +346,7 @@ RenderPass CommandEncoder::begin_render_pass(const OffscreenTarget& target,
+     if (th.has_depth) {
+         depth.view = th.depth_view;
+         depth.depthLoadOp = to_wgpu(desc.depth_load);
+-        depth.depthStoreOp = wgpu::StoreOp::Store;
++        depth.depthStoreOp = th.msaa_view ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+         depth.depthClearValue = desc.depth_clear;
+         pass_desc.depthStencilAttachment = &depth;
+     }
+diff --git a/src/gpu/internal.hpp b/src/gpu/internal.hpp
+index cf01720..ee81579 100644
+--- a/src/gpu/internal.hpp
++++ b/src/gpu/internal.hpp
+@@ -118,6 +118,7 @@ struct OffscreenTargetHandle {
+     wgpu::TextureView color_view{};
+     wgpu::Texture depth{};
+     wgpu::TextureView depth_view{};
++    wgpu::TextureView msaa_view{}; // set: draw here, resolve into color
+     uint32_t width = 0;
+     uint32_t height = 0;
+     TextureFormat format = TextureFormat::RGBA8Unorm;
+diff --git a/src/gpu/pipeline_cache.cpp b/src/gpu/pipeline_cache.cpp
+index 035d6e9..2796962 100644
+--- a/src/gpu/pipeline_cache.cpp
++++ b/src/gpu/pipeline_cache.cpp
+@@ -99,6 +99,7 @@ uint64_t pipeline_key_hash(const PipelineDesc& desc) {
+     h = detail::mix_key(h, desc.depth.write ? 1u : 0u);
+     h = detail::mix_key(h, uint64_t(desc.depth.compare));
+     h = detail::mix_key(h, uint64_t(desc.depth.format));
++    h = detail::mix_key(h, desc.sample_count);
+     for (const BindGroupLayout& layout : desc.layouts) {
+         h = detail::mix_key(h, detail::Access::layout_id(layout));
+     }
+@@ -234,7 +235,7 @@ Pipeline PipelineCache::get_or_create(const PipelineDesc& desc) {
+     pd.vertex = vs;
+     pd.fragment = has_fragment ? &fs : nullptr;
+     pd.depthStencil = desc.depth.enabled ? &depth : nullptr;
+-    pd.multisample.count = 1;
++    pd.multisample.count = desc.sample_count;
+     switch (desc.topology) {
+         case Topology::TriangleList: pd.primitive.topology = wgpu::PrimitiveTopology::TriangleList; break;
+         case Topology::LineList: pd.primitive.topology = wgpu::PrimitiveTopology::LineList; break;
+diff --git a/src/native/gpu_c.cpp b/src/native/gpu_c.cpp
+index a90b015..6cd0f74 100644
+--- a/src/native/gpu_c.cpp
++++ b/src/native/gpu_c.cpp
+@@ -135,6 +135,7 @@ public:
+         Kind kind = Kind::Buffer;
+         gpu::Buffer buffer{};
+         gpu::Texture texture{};
++        gpu::OffscreenTarget target{}; // textures created with RENDER_ATTACHMENT
+         gpu::TextureView view{};
+         gpu::Sampler sampler{};
+         gpu::ShaderModule shader{};
+@@ -246,7 +247,12 @@ bamboo_native_gpu_texture c_create_texture(void* host, uint32_t width, uint32_t
+     desc.format = tf;
+     desc.usage = gpu::TextureUsage(usage);
+     desc.label = label ? label : "native gpu texture";
+-    gpu::Texture texture = s->device.create_texture(desc);
++    gpu::OffscreenTarget target;
++    if (usage & BAMBOO_NATIVE_GPU_TEXTURE_RENDER_ATTACHMENT) {
++        const bool msaa = usage & BAMBOO_NATIVE_GPU_TEXTURE_MSAA4_DEPTH;
++        target = s->device.create_offscreen_target(width, height, tf, msaa, msaa ? 4 : 1);
++    }
++    gpu::Texture texture = target.valid() ? target.color_texture() : s->device.create_texture(desc);
+     if (!texture.valid()) {
+         s->set_error("gpu: create_texture failed");
+         return 0;
+@@ -254,6 +260,7 @@ bamboo_native_gpu_texture c_create_texture(void* host, uint32_t width, uint32_t
+     GpuSession::Resource resource;
+     resource.kind = GpuSession::Resource::Kind::Texture;
+     resource.texture = texture;
++    resource.target = target;
+     return s->add(std::move(resource));
+ }
+ 
+@@ -539,6 +546,7 @@ bamboo_native_gpu_pipeline c_create_pipeline(void* host,
+     pd.blend = map_blend(desc->blend);
+     pd.topology = map_topology(desc->topology);
+     pd.cull_mode = map_cull(desc->cull_mode);
++    pd.sample_count = desc->sample_count > 1 ? desc->sample_count : 1;
+     for (uint32_t i = 0; i < desc->layout_count; ++i) {
+         gpu::BindGroupLayout* layout =
+             s->typed<gpu::BindGroupLayout>(desc->layouts[i],
+@@ -606,7 +614,12 @@ bamboo_native_gpu_render_pass c_begin_render_pass(
+     const bamboo_native_gpu_render_pass_desc* desc) {
+     GpuSession* s = session(host);
+     if (!s || !s->encoder || !s->target) return 0;
+-    if (encoder != s->encoder_handle || target != s->target_handle) {
++    const gpu::OffscreenTarget* into = target == s->target_handle ? s->target : nullptr;
++    if (!into) { // a texture of the plugin's own, created with RENDER_ATTACHMENT
++        GpuSession::Resource* r = s->find(target);
++        if (r && r->kind == GpuSession::Resource::Kind::Texture && r->target.valid()) into = &r->target;
++    }
++    if (encoder != s->encoder_handle || !into) {
+         s->set_error("gpu: begin_render_pass uses stale encoder/target handles");
+         return 0;
+     }
+@@ -625,7 +638,7 @@ bamboo_native_gpu_render_pass c_begin_render_pass(
+         rpd.color_load = gpu::LoadOp::Clear;
+         rpd.clear = {0.0f, 0.0f, 0.0f, 1.0f};
+     }
+-    auto pass = std::make_unique<gpu::RenderPass>(s->encoder->begin_render_pass(*s->target, rpd));
++    auto pass = std::make_unique<gpu::RenderPass>(s->encoder->begin_render_pass(*into, rpd));
+     if (!pass->active()) {
+         s->set_error("gpu: begin_render_pass failed");
+         return 0;

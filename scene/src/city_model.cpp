@@ -26,10 +26,18 @@ float freshness(std::int64_t mtime, std::int64_t now) {
     return float(std::clamp(1 - std::log2(1 + days / 7) / std::log2(1 + 1095.0 / 7), 0.0, 1.0));
 }
 
+// Случайное число для узора. От номера в дереве, поэтому после удаления соседа
+// окна у здания остаются те же.
+std::uint32_t pattern(NodeId node, bool group) {
+    std::uint32_t h = (node * 2 + group) * 2654435761u;
+    h ^= h >> 15;
+    return h * 2246822519u & 0xffffff00u;
+}
+
 Rgb building_color(const Building& b, float fresh) {
     const Rgb c = from_hex(type_color(b.type));
     const float grey = (c.r + c.g + c.b) / 3;
-    const float vivid = 0.55f + 0.45f * fresh, light = 0.62f + 0.38f * fresh;
+    const float vivid = 0.50f + 0.50f * fresh, light = 0.58f + 0.42f * fresh;
     const auto mix = [&](float v) { return (grey + (v - grey) * vivid) * light; };
     return {mix(c.r), mix(c.g), mix(c.b)};
 }
@@ -106,7 +114,7 @@ CityModel make_city_model(City source, std::int64_t now) {
     m.district_box.resize(n);
     std::vector<std::uint32_t> above; // по номеру кластера: в каком он кластере
     above.reserve(n);
-    struct Sum { double volume = 0; Rgb color; };
+    struct Sum { double volume = 0; Rgb color; double fresh = 0; };
     std::vector<Sum> sums(n);
 
     struct Step { std::uint32_t district, above; };
@@ -130,6 +138,7 @@ CityModel make_city_model(City source, std::int64_t now) {
                                   m.boxes[m.clusters[step.above].first_box].height;
         const float l = std::min(float(d.level), 10.0f) * 4;
         slab.color = pack({14 + l * 0.8f, 16 + l, 34 + l * 1.5f}, 0);
+        slab.look = kSlab | pattern(d.node, true);
 
         Cluster c;
         c.x0 = d.x0, c.z0 = d.z0, c.x1 = d.x1, c.z1 = d.z1;
@@ -149,7 +158,8 @@ CityModel make_city_model(City source, std::int64_t now) {
             const Rgb color = building_color(b, fresh);
             m.building_box[index] = std::uint32_t(m.boxes.size());
             m.owner_.push_back(index);
-            m.boxes.push_back({b.x, b.z, b.width, b.depth, b.height, floor, pack(color, fresh)});
+            m.boxes.push_back({b.x, b.z, b.width, b.depth, b.height, floor, pack(color, fresh),
+                               pattern(b.node, b.group)});
             c.top = std::max(c.top, floor + b.height);
             c.detail = std::max({c.detail, b.width, b.depth, b.height});
             const double volume = double(b.width) * b.depth * b.height;
@@ -158,6 +168,7 @@ CityModel make_city_model(City source, std::int64_t now) {
             s.color.r += float(color.r * volume);
             s.color.g += float(color.g * volume);
             s.color.b += float(color.b * volume);
+            s.fresh += fresh * volume;
         }
         m.clusters.push_back(c);
         above.push_back(step.above);
@@ -179,6 +190,7 @@ CityModel make_city_model(City source, std::int64_t now) {
         s.color.r += sums[i].color.r;
         s.color.g += sums[i].color.g;
         s.color.b += sums[i].color.b;
+        s.fresh += sums[i].fresh;
     }
 
     m.spots_.reserve(n + buildings.size());
@@ -203,7 +215,8 @@ CityModel make_city_model(City source, std::int64_t now) {
         b.base = slab.base;
         b.height = slab.height + float(s.volume / (double(b.width) * b.depth));
         const float k = float(1 / s.volume);
-        b.color = pack({s.color.r * k, s.color.g * k, s.color.b * k}, 0);
+        b.color = pack({s.color.r * k, s.color.g * k, s.color.b * k}, float(s.fresh / s.volume));
+        b.look = pattern(m.city.districts[m.district_of(c.first_box)].node, false);
         c.merged = std::uint32_t(m.boxes.size());
         m.boxes.push_back(b);
     }

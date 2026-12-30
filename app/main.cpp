@@ -32,6 +32,7 @@ constexpr int kEscape = 256, kTab = 258, kBackspace = 259, kDelete = 261, kHome 
 constexpr int kMoveKeys[] = {'W', 'A', 'S', 'D', 'Q', 'E', 262, 263, 264, 265}; // и стрелки
 constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
 constexpr float kPoll = 0.1f, kPollSoon = 0.02f; // как часто спрашивать фоновые потоки
+constexpr float kGrowSeconds = 1.7f, kFallSeconds = 2; // город вырастает, здание рушится
 constexpr float kUpdateEvery = 6 * 3600;         // как часто искать обновление, пока окно открыто
 constexpr std::size_t kFoundRows = 60;           // столько строк показывает поиск
 
@@ -142,6 +143,12 @@ struct View {
     double last_click = -10;
     float last_click_x = 0, last_click_y = 0;
 
+    // Анимации. Когда они закончились, кадры снова не рисуются.
+    dc::scene::Effects effects;
+    double grow_from = 0, fall_from = 0;
+    bool growing = false, falling = false;
+    bool wait_for_fall = false; // новый город покажем, когда обломки осядут
+
     // Кадры
     bool ticking = false;
     double last_tick = 0, sample_time = 0, shown_at = 0;
@@ -197,7 +204,10 @@ struct View {
         camera = home;
         camera.distance = home.max_distance * 0.7f;
         camera.yaw -= 0.5f;
-        shown_at = now_seconds();
+        shown_at = grow_from = now_seconds();
+        growing = true;
+        falling = false;
+        animate(shown_at);
         fly(home);
         refresh();
     }
@@ -209,6 +219,8 @@ struct View {
     void show_town() {
         const dc::CityModel& m = model();
         dc::scene::set_city(m.boxes, m.clusters);
+        effects.hidden = dc::kNoBox; // номера коробок теперь другие
+        dc::scene::set_effects(effects);
         home = dc::Camera{};
         home.pitch = 0.8f;
         // Если файлов мало, здания огромные: отъезжаем, чтобы влезли и крыши.
@@ -237,6 +249,7 @@ struct View {
     }
 
     void build_town(dc::NodeId folder) {
+        wait_for_fall = false;
         town_later = dc::Later<dc::Town>::run([disk = city->disk, folder] { return dc::build_town(*disk, folder); });
         poll();
         refresh();
@@ -252,6 +265,7 @@ struct View {
         const dc::Camera before = camera;
         show_town();
         const dc::NodeId now = city->town.root;
+        if (now != old.root) falling = false; // обломки остались в прежнем городе
         // Камера продолжает смотреть туда же: район раздвигается до целого города
         // или, наоборот, снова становится районом.
         const auto district = [&](const dc::CityModel& m, dc::NodeId node) -> const dc::District* {
@@ -390,6 +404,8 @@ struct View {
         const dc::NodeId node = removal->node;
         const std::string name = "«" + dc::utf8(tree().name(node)) + "»";
         const std::string size = dc::human(removal->check.size);
+        const std::uint64_t bytes = tree()[node].size;
+        const auto place = model().locate(tree(), node);
         removal.reset();
         {
             const std::unique_lock lock(city->disk->guard);
@@ -407,7 +423,38 @@ struct View {
         while (root != tree().root() && tree()[root].size == 0) root = tree()[root].parent;
         go_after = dc::kNoNode;
         build_town(root);
+        if (r.state == dc::TrashResult::State::Moved) collapse(place, bytes);
+        wait_for_fall = falling && root != city->town.root;
         if (!query.empty()) start_search();
+    }
+
+    // Здание рушится. Только после того, как файл действительно убран.
+    void collapse(dc::CityModel::Place place, std::uint64_t bytes) {
+        const dc::CityModel& m = model();
+        if (m.building_of(place.box) == dc::CityModel::kNone) return; // файл не занимал места
+        dc::Box& b = effects.ruin = m.boxes[place.box];
+        if (place.own) {
+            effects.hidden = place.box;
+        } else { // от здания «ещё N файлов» отваливается только верхушка
+            const float lost = std::min(b.height, float(double(bytes) * m.city.volume_per_byte / (double(b.width) * b.depth)));
+            b.base += b.height - lost;
+            b.height = lost;
+        }
+        fall_from = now_seconds();
+        falling = true;
+        set_hovered(dc::kNoBox);
+        animate(fall_from);
+        wake();
+    }
+
+    // Возвращает true, пока что-то движется.
+    bool animate(double now) {
+        effects.grown = growing ? std::min(1.0f, float(now - grow_from) / kGrowSeconds) : 1;
+        growing = effects.grown < 1;
+        effects.falling = falling ? std::clamp(float(now - fall_from) / kFallSeconds, 0.001f, 1.0f) : 0;
+        falling = falling && effects.falling < 1;
+        dc::scene::set_effects(effects);
+        return growing || falling;
     }
 
     // Короткое сообщение в углу, само исчезает.
@@ -446,7 +493,8 @@ struct View {
         const bool soon = town_later.pending() || found_later.pending() || check_later.pending() || move_later.pending();
         ui->schedule_after(soon ? kPollSoon : kPoll, [this] {
             polling = false;
-            if (auto t = town_later.take()) install(std::move(*t));
+            if (!(wait_for_fall && falling))
+                if (auto t = town_later.take()) install(std::move(*t));
             if (auto f = found_later.take()) {
                 found = std::move(*f);
                 found_for = searching_for;
@@ -581,7 +629,8 @@ struct View {
 
     std::optional<dc::PickIndex::Hit> hit_at(float x, float y) const {
         if (!city || screen != Screen::City) return std::nullopt;
-        return model().pick.hit(camera.ray(x, y, area.w, area.h));
+        const auto h = model().pick.hit(camera.ray(x, y, area.w, area.h));
+        return h && h->box == effects.hidden ? std::nullopt : h; // рухнувшее здание уже не выбрать
     }
 
     void mark() {
@@ -721,6 +770,7 @@ struct View {
             moving = camera.approach(goal, dt) || walking;
         }
         dc::scene::set_camera(camera);
+        moving |= animate(now);
         surface->request_invalidate();
         update_hover();
 
@@ -758,24 +808,31 @@ struct View {
             smoke_found = found.files;
             enter(tree().root(), found.best.empty() ? dc::kNoNode : found.best[0]);
         }
-        return smoke_step == 3 && share > 1 && !town_later.pending();
+        if (smoke_step == 3 && share > 1 && !town_later.pending()) {
+            ++smoke_step;
+            smoke_selected = bool(selected);
+            // Удаление пробуем только на выдуманном диске.
+            if (city->disk->demo && selected) ask_removal(), confirm_removal();
+        }
+        smoke_fell |= falling;
+        return smoke_step == 4 && !removal && !town_later.pending() && !falling;
     }
-    bool smoke_inside = false;
+    bool smoke_inside = false, smoke_selected = false, smoke_fell = false;
     std::uint64_t smoke_found = 0;
 
     void finish_smoke() {
         const auto s = dc::scene::stats();
         const auto centre = hit_at(area.w / 2, area.h / 2);
-        const bool ok = s.frames > 3 && s.uploads == 3 && s.boxes > 0 && centre && !surface->failed() &&
-                        smoke_inside && smoke_found > 0 && selected && city->town.root == tree().root();
+        const bool ok = s.frames > 3 && s.uploads == (city->disk->demo ? 4 : 3) && s.boxes > 0 && centre && !surface->failed() &&
+                        smoke_inside && smoke_found > 0 && smoke_selected && smoke_fell == city->disk->demo && city->town.root == tree().root();
         std::fprintf(stderr, "smoke: frames=%llu uploads=%llu boxes=%u size=%ux%u pick=%d failed=%d\n",
                      (unsigned long long)s.frames, (unsigned long long)s.uploads, s.boxes,
                      s.pixel_width, s.pixel_height, int(centre.has_value()), int(surface->failed()));
         std::fprintf(stderr, "smoke: buildings=%zu files=%llu bytes=%llu denied=%llu\n",
                      model().city.buildings.size(), (unsigned long long)city->disk->scan.files,
                      (unsigned long long)city->disk->scan.bytes, (unsigned long long)city->disk->scan.denied);
-        std::fprintf(stderr, "smoke: entered=%d found=%llu selected=%d\n", int(smoke_inside),
-                     (unsigned long long)smoke_found, int(bool(selected)));
+        std::fprintf(stderr, "smoke: entered=%d found=%llu selected=%d fell=%d\n", int(smoke_inside),
+                     (unsigned long long)smoke_found, int(smoke_selected), int(smoke_fell));
         exit_code = ok ? 0 : 3;
         ui->window_close();
     }

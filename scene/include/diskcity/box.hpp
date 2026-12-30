@@ -7,14 +7,15 @@
 namespace diskcity {
 
 inline constexpr std::uint32_t kNoBox = 0xffffffffu;
+inline constexpr std::uint32_t kSlab = 1; // Box::look: плита района
 
 // Здание или плита района, 32 байта. Совпадает со struct Box в шейдере.
 struct Box {
     float x = 0, z = 0;          // центр основания
     float width = 1, depth = 1;  // по x и по z
     float height = 1, base = 0;  // высота и отметка основания
-    std::uint32_t color = 0xffffffff; // 0xAABBGGRR, в AA сила свечения
-    std::uint32_t reserved = 0;
+    std::uint32_t color = 0xffffffff; // 0xAABBGGRR, в AA свежесть файла
+    std::uint32_t look = 0;           // kSlab и с восьмого бита случайное число
 };
 static_assert(sizeof(Box) == 32);
 
