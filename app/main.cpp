@@ -262,6 +262,7 @@ struct View {
         Element panel = div();
         panel.absolute().top(16).left(16).flex_col().gap(10).px(16).py(14).rounded(14);
         panel.bg(rgba(0x0A0F22, 204)).border(1.0f, rgba(0x9FE8FF, 51));
+        panel.ignore_drag(); // иначе перетаскивание города перехватит нажатия на кнопки
         panel.child(label).child(hint).child(row);
 
         Element root = div();

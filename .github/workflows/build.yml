@@ -27,22 +27,26 @@ jobs:
       # Готовый BambouI: пока не меняются коммит, патчи и скрипт, берём из кэша.
       - name: Кэш BambouI
         id: bamboui
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: out/bamboui
           key: bamboui-${{ hashFiles('third_party/bamboui/**', 'tools/build-bamboui.ps1') }}
 
+      # Сохраняем кэши сразу, а не в конце: иначе после любой ошибки ниже ICU
+      # собирался бы заново.
       - name: Кэш vcpkg
+        id: vcpkg
         if: steps.bamboui.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: out/vcpkg-cache
           key: vcpkg-x64-windows-static-md-${{ hashFiles('third_party/bamboui/version.txt') }}
           restore-keys: vcpkg-x64-windows-static-md-
 
       - name: Кэш Dawn
+        id: dawn
         if: steps.bamboui.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: out/dawn-win
           key: dawn-win-${{ hashFiles('third_party/bamboui/version.txt') }}
@@ -55,12 +59,30 @@ jobs:
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet x64-windows-static-md `
             icu glfw3 freetype "harfbuzz[freetype]" libwebp tiff
 
+      - if: steps.bamboui.outputs.cache-hit != 'true' && steps.vcpkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/vcpkg-cache
+          key: ${{ steps.vcpkg.outputs.cache-primary-key }}
+
       - name: BambouI
         if: steps.bamboui.outputs.cache-hit != 'true'
         run: |
           $env:BAMBOO_VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           $env:BAMBOO_DAWN_ROOT = "$env:GITHUB_WORKSPACE/out/dawn-win"
           ./tools/build-bamboui.ps1 -Prefix $env:BAMBOUI_PREFIX
+
+      - if: steps.bamboui.outputs.cache-hit != 'true' && steps.dawn.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/dawn-win
+          key: ${{ steps.dawn.outputs.cache-primary-key }}
+
+      - if: steps.bamboui.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/bamboui
+          key: ${{ steps.bamboui.outputs.cache-primary-key }}
 
       - name: DiskCity
         run: |
