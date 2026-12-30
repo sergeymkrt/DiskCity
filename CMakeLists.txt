@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.22)
+project(DiskCity VERSION 0.0.1 LANGUAGES CXX)
+
+# BambouI собирается отдельно (tools/build-bamboui.ps1) и подключается готовым.
+set(BAMBOUI_DIR "" CACHE PATH "Папка установленного BambouI: include, lib, bin")
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+if(MSVC)
+    # /MD, как у готового Dawn и зависимостей x64-windows-static-md.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    add_compile_options(/utf-8 /W4 /permissive- /Zc:__cplusplus)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+else()
+    add_compile_options(-Wall -Wextra)
+endif()
+
+if(NOT EXISTS "${BAMBOUI_DIR}/include/bamboo/bamboo.hpp")
+    message(FATAL_ERROR "BAMBOUI_DIR не указывает на установленный BambouI: '${BAMBOUI_DIR}'")
+endif()
+find_library(BAMBOUI_LIBRARY bamboo PATHS "${BAMBOUI_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+add_library(bamboui INTERFACE)
+target_include_directories(bamboui SYSTEM INTERFACE "${BAMBOUI_DIR}/include")
+target_link_libraries(bamboui INTERFACE "${BAMBOUI_LIBRARY}")
+
+# scene: рендер города. Из BambouI берёт только заголовок C ABI, с самой
+# библиотекой не линкуется.
+add_library(diskcity_scene SHARED scene/src/scene.cpp)
+target_include_directories(diskcity_scene PUBLIC scene/include PRIVATE "${BAMBOUI_DIR}/include")
+target_compile_definitions(diskcity_scene PRIVATE DISKCITY_SCENE_BUILD)
+
+add_executable(DiskCity WIN32 app/main.cpp app/platform.cpp)
+target_link_libraries(DiskCity PRIVATE diskcity_scene bamboui)
+if(WIN32)
+    target_sources(DiskCity PRIVATE app/DiskCity.manifest)
+    target_link_libraries(DiskCity PRIVATE user32 shell32 ole32)
+endif()
+if(MSVC)
+    target_link_options(DiskCity PRIVATE /ENTRY:mainCRTStartup)
+endif()
+
+enable_testing()
+add_executable(camera_test tests/camera_test.cpp)
+target_include_directories(camera_test PRIVATE scene/include)
+add_test(NAME camera COMMAND camera_test)

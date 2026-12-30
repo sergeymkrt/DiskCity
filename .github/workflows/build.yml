@@ -1,0 +1,97 @@
+name: Сборка
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BAMBOUI_PREFIX: ${{ github.workspace }}/out/bamboui
+    steps:
+      - uses: actions/checkout@v4
+
+      # Готовый BambouI: пока не меняются коммит, патчи и скрипт, берём из кэша.
+      - name: Кэш BambouI
+        id: bamboui
+        uses: actions/cache@v4
+        with:
+          path: out/bamboui
+          key: bamboui-${{ hashFiles('third_party/bamboui/**', 'tools/build-bamboui.ps1') }}
+
+      - name: Кэш vcpkg
+        if: steps.bamboui.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: out/vcpkg-cache
+          key: vcpkg-x64-windows-static-md-${{ hashFiles('third_party/bamboui/version.txt') }}
+          restore-keys: vcpkg-x64-windows-static-md-
+
+      - name: Кэш Dawn
+        if: steps.bamboui.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: out/dawn-win
+          key: dawn-win-${{ hashFiles('third_party/bamboui/version.txt') }}
+
+      - name: Зависимости vcpkg
+        if: steps.bamboui.outputs.cache-hit != 'true'
+        run: |
+          New-Item -ItemType Directory -Force out/vcpkg-cache | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$((Resolve-Path out/vcpkg-cache).Path),readwrite"
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet x64-windows-static-md `
+            icu glfw3 freetype "harfbuzz[freetype]" libwebp tiff
+
+      - name: BambouI
+        if: steps.bamboui.outputs.cache-hit != 'true'
+        run: |
+          $env:BAMBOO_VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          $env:BAMBOO_DAWN_ROOT = "$env:GITHUB_WORKSPACE/out/dawn-win"
+          ./tools/build-bamboui.ps1 -Prefix $env:BAMBOUI_PREFIX
+
+      - name: DiskCity
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) }
+          }
+          cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$env:BAMBOUI_PREFIX"
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build out/build
+          if ($LASTEXITCODE) { exit 1 }
+          ctest --test-dir out/build --output-on-failure
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Упаковка
+        run: ./tools/package.ps1 -Build out/build -BambouI $env:BAMBOUI_PREFIX -Out out/package
+
+      # Артефакт GitHub и есть zip: внутри папка DiskCity.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiskCity-windows-x64
+          path: out/package
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Пробный запуск
+        run: ./tools/smoke.ps1 -Package out/package/DiskCity -Shots out/smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: out/smoke
+          retention-days: 14
