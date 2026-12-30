@@ -450,6 +450,8 @@ struct View {
         const bool choosing = folder_later.pending();
         row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", !choosing, [this] {
             if (folder_later.pending()) return;
+            message = dc::platform::no_folder_dialog();
+            if (!message.empty()) return refresh();
             folder_later = dc::Later<std::u16string>::run(dc::platform::choose_folder);
             poll();
             refresh();
@@ -703,7 +705,7 @@ int main(int argc, char** argv) {
     if (code != 0) {
         dc::platform::show_error(
             "Не удалось открыть окно или подключиться к видеокарте.\n"
-            "Подробности в файле %LOCALAPPDATA%\\DiskCity\\log.txt");
+            "Подробности в журнале: " + dc::platform::log_place());
         return code;
     }
     return view.exit_code;
