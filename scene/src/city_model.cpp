@@ -223,9 +223,37 @@ Camera look_at(const Camera& now, float x, float z, float distance) {
 Camera frame_box(const Camera& now, const Box& box) {
     return look_at(now, box.x, box.z, 2.4f * (box.height + std::max(box.width, box.depth)) + box.base * 2);
 }
-Camera frame_district(const Camera& now, const District& d) {
+Camera frame_district(const Camera& now, const District& d, float height) {
     return look_at(now, (d.x0 + d.x1) / 2, (d.z0 + d.z1) / 2,
-                   1.35f * std::max(d.x1 - d.x0, d.z1 - d.z0));
+                   1.35f * std::max(d.x1 - d.x0, d.z1 - d.z0) + 1.5f * height);
+}
+
+Camera clear_view(const CityModel& m, const Camera& goal, std::uint32_t box) {
+    if (box >= m.boxes.size()) return goal;
+    const Box& b = m.boxes[box];
+    const bool district = m.district_of(box) != CityModel::kNone;
+    const Vec3 middle{b.x, b.base + b.height * (district ? 1.0f : 0.8f), b.z};
+    const auto open = [&](const Camera& c) {
+        const Vec3 eye = c.eye();
+        const auto hit = m.pick.hit({eye, normalize(middle - eye)});
+        if (!hit) return true;
+        // Здания самого района смотреть на него не мешают.
+        const float slack = std::max(b.width, b.depth) * 0.01f;
+        return hit->box == box || (district && std::fabs(hit->point.x - b.x) <= b.width / 2 + slack &&
+                                   std::fabs(hit->point.z - b.z) <= b.depth / 2 + slack);
+    };
+    for (const float further : {1.0f, 1.6f, 2.5f})
+        for (const float pitch : {goal.pitch, 1.1f, 1.35f, Camera::kMaxPitch})
+            for (const float turn : {0.0f, 0.8f, -0.8f, 1.6f, -1.6f, 2.4f, -2.4f, 3.14f}) {
+                Camera c = goal;
+                c.pitch = pitch;
+                c.yaw += turn;
+                c.distance = std::min(goal.distance * further, goal.max_distance);
+                if (open(c)) return c;
+            }
+    Camera above = goal; // со всех сторон стены: только сверху
+    above.pitch = Camera::kMaxPitch;
+    return above;
 }
 
 Camera enter_district(const Camera& now, const District& d, float side) {

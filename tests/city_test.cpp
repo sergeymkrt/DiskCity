@@ -84,6 +84,24 @@ int main() {
               std::fabs(back.distance - c.distance) < 0.01f, "leaving a district undoes entering it");
     }
 
+    // После полёта объект не закрыт соседями.
+    int blocked_before = 0, blocked = 0, flights = 0;
+    for (std::uint32_t i = 0; i < m.city.buildings.size(); i += 211) {
+        const std::uint32_t box = m.building_box[i];
+        const Box& b = m.boxes[box];
+        const auto hidden = [&](const Camera& c) {
+            const Vec3 e = c.eye();
+            const auto hit = m.pick.hit({e, normalize(Vec3{b.x, b.base + b.height * 0.8f, b.z} - e)});
+            return hit && hit->box != box;
+        };
+        const Camera plain = frame_box(Camera{}, b);
+        ++flights;
+        blocked_before += hidden(plain);
+        blocked += hidden(clear_view(m, plain, box));
+    }
+    std::printf("полётов %d: загорожено было %d, стало %d\n", flights, blocked_before, blocked);
+    check(blocked * 50 < flights, "a flight ends with a clear view of the building");
+
     bool standing = true;
     for (std::uint32_t i = 0; i < m.city.buildings.size(); ++i) {
         const Box& slab = m.boxes[m.district_box[m.city.buildings[i].district]];

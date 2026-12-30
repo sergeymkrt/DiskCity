@@ -46,7 +46,10 @@ const char* type_of_file(FileType type);   // «архив», для одног�
 
 // Камера, при которой объект виден целиком.
 Camera frame_box(const Camera& now, const Box& box);
-Camera frame_district(const Camera& now, const District& d);
+// height: высота самого высокого здания района.
+Camera frame_district(const Camera& now, const District& d, float height = 0);
+// Если объект box загорожен соседями, обходит его и смотрит с другой стороны или выше.
+Camera clear_view(const CityModel& m, const Camera& goal, std::uint32_t box);
 // Вход в район: он становится целым городом со стороной side. Камера пересчитана
 // так, чтобы вид почти не изменился. leave_district делает обратное.
 Camera enter_district(const Camera& now, const District& d, float side = 1000);

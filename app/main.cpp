@@ -538,10 +538,13 @@ struct View {
     void fly_to(std::uint32_t box) {
         if (!city) return;
         const dc::CityModel& m = model();
-        if (const auto d = m.district_of(box); d != dc::CityModel::kNone)
-            fly(d == 0 ? home : dc::frame_district(camera, m.city.districts[d]));
+        if (const auto d = m.district_of(box); d != dc::CityModel::kNone) {
+            const auto c = std::find_if(m.clusters.begin(), m.clusters.end(), [&](const auto& k) { return k.first_box == box; });
+            const float height = c == m.clusters.end() ? 0 : c->top - c->base;
+            fly(d == 0 ? home : dc::clear_view(m, dc::frame_district(camera, m.city.districts[d], height), box));
+        }
         else if (m.building_of(box) != dc::CityModel::kNone)
-            fly(dc::frame_box(camera, m.boxes[box]));
+            fly(dc::clear_view(m, dc::frame_box(camera, m.boxes[box]), box));
     }
 
     void fly(const dc::Camera& to) {
@@ -1042,9 +1045,8 @@ struct View {
     Element notice_card() {
         Element c = card();
         c.w(px(440));
-        Element text = label(notice, 13, kBright);
-        text.w(px(408)).shrink(0);
-        c.child(text);
+        // Строки делим сами: у переноса BambouI здесь теряется отступ до кнопки.
+        c.child(label(dc::wrapped_path(dc::utf16(notice), 54, 0), 13, kBright));
         Element r = strip();
         if (notice_bin && dc::platform::can_trash())
             r.child(button("Открыть корзину", Look::Quiet, [this] { open_trash(); }));
