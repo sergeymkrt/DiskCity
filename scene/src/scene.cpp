@@ -1,5 +1,7 @@
 // Рендер города через BambouI NativeSurface в режиме GPU_COMMANDS.
-// Здания лежат в storage-буфере, за кадр обновляется только блок камеры.
+// Коробки лежат в storage-буфере. При движении камеры обновляются только блок
+// камеры и список номеров видимых коробок.
+#include <diskcity/lod.hpp>
 #include <diskcity/scene.hpp>
 
 #include <bamboo/native/native_surface_c.h>
@@ -16,6 +18,7 @@ struct Globals {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,     // xyz, w = плотность тумана
     fog: vec4<f32>,
+    marks: vec4<u32>,   // под курсором, выбранная
 };
 struct Box {
     center: vec2<f32>,
@@ -27,6 +30,7 @@ struct Box {
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> boxes: array<Box>;
+@group(0) @binding(2) var<storage, read> visible: array<u32>;
 
 struct VSOut {
     @builtin(position) position: vec4<f32>,
@@ -34,14 +38,16 @@ struct VSOut {
     @location(1) uv: vec2<f32>,                       // мировые единицы от края грани
     @location(2) @interpolate(flat) face: vec2<f32>,  // размер грани
     @location(3) @interpolate(flat) normal: vec3<f32>,
-    @location(4) @interpolate(flat) color: vec3<f32>,
+    @location(4) @interpolate(flat) color: vec4<f32>,  // w = сила свечения
+    @location(5) @interpolate(flat) mark: f32,         // 1 под курсором, 2 выбрана
 };
 
 // С любой точки видно не больше трёх граней коробки: по одной на ось.
 // Рисуем только их, 18 вершин вместо 36.
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VSOut {
-    let b = boxes[ii];
+    let id = visible[ii];
+    let b = boxes[id];
     let half_size = vec3<f32>(b.size.x, b.height, b.size.y) * 0.5;
     let center = vec3<f32>(b.center.x, b.base + half_size.y, b.center.y);
     let side = select(vec3<f32>(-1.0), vec3<f32>(1.0), g.eye.xyz > center);
@@ -76,7 +82,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.uv = c * face;
     out.face = face;
     out.normal = normal;
-    out.color = unpack4x8unorm(b.color).rgb;
+    out.color = unpack4x8unorm(b.color);
+    out.mark = select(select(0.0, 1.0, id == g.marks.x), 2.0, id == g.marks.y);
     return out;
 }
 
@@ -88,8 +95,10 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let aa = max(fwidth(in.uv), vec2<f32>(1e-5));
     let line = 1.0 - smoothstep(0.0, 1.5, min(to_edge.x / aa.x, to_edge.y / aa.y));
     // Вдали грань меньше пары пикселей: контур гасим, иначе он забьёт цвет.
-    let visible = smoothstep(3.0, 14.0, min(in.face.x / aa.x, in.face.y / aa.y));
-    var color = in.color * diffuse + in.color * line * visible * 0.6;
+    let edges = smoothstep(3.0, 14.0, min(in.face.x / aa.x, in.face.y / aa.y));
+    let glow = 0.25 + 0.75 * in.color.w;
+    var color = in.color.rgb * (diffuse + line * edges * glow);
+    color = mix(color, vec3<f32>(0.75, 0.95, 1.0), in.mark * (0.22 + line * 0.28));
     let fog = 1.0 - exp(-distance(in.world, g.eye.xyz) * g.eye.w);
     color = mix(color, g.fog.rgb, clamp(fog, 0.0, 1.0));
     return vec4<f32>(color, 1.0);
@@ -100,13 +109,16 @@ struct Globals {
     float view_proj[16];
     float eye[4];
     float fog[4];
+    std::uint32_t marks[4];
 };
-static_assert(sizeof(Globals) == 96);
+static_assert(sizeof(Globals) == 112);
 
 struct State {
     std::vector<Box> boxes;
+    std::vector<Cluster> clusters;
     bool boxes_dirty = true;
     Camera camera;
+    std::uint32_t hovered = kNoBox, selected = kNoBox;
     Stats stats;
 };
 State& state() {
@@ -121,8 +133,9 @@ struct Instance {
     std::uint64_t generation = 0;
     bool ready = false;
     std::uint64_t shader = 0, layout = 0, pipeline = 0;
-    std::uint64_t globals = 0, storage = 0, bind_group = 0;
-    std::uint64_t storage_bytes = 0;
+    std::uint64_t globals = 0, storage = 0, visible = 0, bind_group = 0;
+    std::size_t capacity = 0; // на сколько коробок хватает буферов
+    std::vector<std::uint32_t> draw;
 };
 
 bamboo_native_result fail(char* error, size_t capacity, const char* what, const char* detail) {
@@ -135,8 +148,8 @@ bool create_pipeline(Instance& s, void* host, char* diag, size_t diag_size) {
     s.shader = gpu.compile_shader(host, kShader, "diskcity", diag, diag_size);
     if (!s.shader) return false;
 
-    bamboo_native_gpu_bind_group_layout_entry entries[2]{};
-    for (std::uint32_t i = 0; i < 2; ++i) {
+    bamboo_native_gpu_bind_group_layout_entry entries[3]{};
+    for (std::uint32_t i = 0; i < 3; ++i) {
         entries[i].struct_size = sizeof(entries[i]);
         entries[i].binding = i;
         entries[i].storage_read_only = 1;
@@ -146,7 +159,9 @@ bool create_pipeline(Instance& s, void* host, char* diag, size_t diag_size) {
     entries[0].min_binding_size = sizeof(Globals);
     entries[1].visibility = BAMBOO_NATIVE_GPU_STAGE_VERTEX;
     entries[1].kind = BAMBOO_NATIVE_GPU_BINDING_STORAGE_BUFFER;
-    s.layout = gpu.create_bind_group_layout(host, entries, 2, "diskcity");
+    entries[2].visibility = BAMBOO_NATIVE_GPU_STAGE_VERTEX;
+    entries[2].kind = BAMBOO_NATIVE_GPU_BINDING_STORAGE_BUFFER;
+    s.layout = gpu.create_bind_group_layout(host, entries, 3, "diskcity");
 
     bamboo_native_gpu_pipeline_desc pd{};
     pd.struct_size = sizeof(pd);
@@ -176,34 +191,42 @@ bool create_pipeline(Instance& s, void* host, char* diag, size_t diag_size) {
 bool upload_boxes(Instance& s, void* host) {
     const auto& gpu = *s.host.gpu;
     State& st = state();
-    const std::uint64_t bytes = st.boxes.size() * sizeof(Box);
-    if (bytes > s.storage_bytes || !s.storage) {
+    if (st.boxes.size() > s.capacity || !s.bind_group) {
         if (s.bind_group) gpu.destroy_bind_group(host, s.bind_group);
         if (s.storage) gpu.destroy_buffer(host, s.storage);
+        if (s.visible) gpu.destroy_buffer(host, s.visible);
         s.bind_group = 0;
-        s.storage_bytes = bytes > sizeof(Box) ? bytes : sizeof(Box);
-        s.storage = gpu.create_buffer(host, s.storage_bytes,
-                                      BAMBOO_NATIVE_GPU_BUFFER_STORAGE | BAMBOO_NATIVE_GPU_BUFFER_COPY_DST,
-                                      "diskcity boxes");
-        if (!s.storage) return false;
-        bamboo_native_gpu_bind_group_entry entries[2]{};
-        for (std::uint32_t i = 0; i < 2; ++i) {
+        s.capacity = st.boxes.empty() ? 1 : st.boxes.size();
+        const auto storage = [&](std::uint64_t bytes, const char* label) {
+            return gpu.create_buffer(
+                host, bytes, BAMBOO_NATIVE_GPU_BUFFER_STORAGE | BAMBOO_NATIVE_GPU_BUFFER_COPY_DST, label);
+        };
+        s.storage = storage(s.capacity * sizeof(Box), "diskcity boxes");
+        s.visible = storage(s.capacity * sizeof(std::uint32_t), "diskcity visible");
+        if (!s.storage || !s.visible) return false;
+        bamboo_native_gpu_bind_group_entry entries[3]{};
+        for (std::uint32_t i = 0; i < 3; ++i) {
             entries[i].struct_size = sizeof(entries[i]);
             entries[i].binding = i;
+            entries[i].kind = i ? BAMBOO_NATIVE_GPU_BINDING_STORAGE_BUFFER
+                                : BAMBOO_NATIVE_GPU_BINDING_UNIFORM_BUFFER;
         }
-        entries[0].kind = BAMBOO_NATIVE_GPU_BINDING_UNIFORM_BUFFER;
         entries[0].resource = s.globals;
         entries[0].size = sizeof(Globals);
-        entries[1].kind = BAMBOO_NATIVE_GPU_BINDING_STORAGE_BUFFER;
         entries[1].resource = s.storage;
-        entries[1].size = s.storage_bytes;
-        s.bind_group = gpu.create_bind_group(host, s.layout, entries, 2, "diskcity");
+        entries[1].size = s.capacity * sizeof(Box);
+        entries[2].resource = s.visible;
+        entries[2].size = s.capacity * sizeof(std::uint32_t);
+        s.bind_group = gpu.create_bind_group(host, s.layout, entries, 3, "diskcity");
         if (!s.bind_group) return false;
     }
-    if (bytes && gpu.write_buffer(host, s.storage, 0, st.boxes.data(), bytes) != BAMBOO_NATIVE_OK)
-        return false;
+    if (!st.boxes.empty()) {
+        if (gpu.write_buffer(host, s.storage, 0, st.boxes.data(), st.boxes.size() * sizeof(Box)) !=
+            BAMBOO_NATIVE_OK)
+            return false;
+        ++st.stats.uploads;
+    }
     st.boxes_dirty = false;
-    ++st.stats.uploads;
     return true;
 }
 
@@ -243,6 +266,13 @@ bamboo_native_result render_gpu(void* instance, const bamboo_native_gpu_frame* f
     g.fog[1] = 0.04f;
     g.fog[2] = 0.09f;
     g.fog[3] = 1.0f;
+    g.marks[0] = st.hovered;
+    g.marks[1] = st.selected;
+    select_visible(st.clusters, st.camera, float(frame->target_width), float(frame->target_height),
+                   s.draw);
+    if (!s.draw.empty() && gpu.write_buffer(host, s.visible, 0, s.draw.data(),
+                                            s.draw.size() * sizeof(std::uint32_t)) != BAMBOO_NATIVE_OK)
+        return fail(error, capacity, "visible", gpu.last_error(host));
     if (gpu.write_buffer(host, s.globals, 0, &g, sizeof(g)) != BAMBOO_NATIVE_OK)
         return fail(error, capacity, "camera", gpu.last_error(host));
 
@@ -259,15 +289,15 @@ bamboo_native_result render_gpu(void* instance, const bamboo_native_gpu_frame* f
     rp.has_depth = 1;
     const auto pass = gpu.begin_render_pass(host, frame->encoder, frame->target, &rp);
     if (!pass) return fail(error, capacity, "render pass", gpu.last_error(host));
-    if (!st.boxes.empty()) {
+    if (!s.draw.empty()) {
         gpu.render_pass_set_pipeline(host, pass, s.pipeline);
         gpu.render_pass_set_bind_group(host, pass, 0, s.bind_group);
-        gpu.render_pass_draw(host, pass, 18, std::uint32_t(st.boxes.size()), 0, 0);
+        gpu.render_pass_draw(host, pass, 18, std::uint32_t(s.draw.size()), 0, 0);
     }
     gpu.end_render_pass(host, pass);
 
     ++st.stats.frames;
-    st.stats.boxes = std::uint32_t(st.boxes.size());
+    st.stats.boxes = std::uint32_t(s.draw.size());
     st.stats.pixel_width = frame->target_width;
     st.stats.pixel_height = frame->target_height;
     return BAMBOO_NATIVE_OK;
@@ -307,9 +337,14 @@ const bamboo_native_plugin_api& plugin_api() {
 
 } // namespace
 
-void set_boxes(std::vector<Box> boxes) {
+void set_city(std::vector<Box> boxes, std::vector<Cluster> clusters) {
     state().boxes = std::move(boxes);
+    state().clusters = std::move(clusters);
     state().boxes_dirty = true;
+}
+void set_marks(std::uint32_t hovered, std::uint32_t selected) {
+    state().hovered = hovered;
+    state().selected = selected;
 }
 void set_camera(const Camera& camera) { state().camera = camera; }
 Stats stats() { return state().stats; }

@@ -1,34 +1,8 @@
 #include "plan.hpp"
 
 #include <cstdio>
-#include <ctime>
 
 using namespace diskcity;
-
-std::string utf8(std::u16string_view s) {
-    std::string out;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        char32_t c = s[i];
-        const bool pair = c >= 0xd800 && c < 0xdc00 && i + 1 < s.size() && s[i + 1] >= 0xdc00 && s[i + 1] < 0xe000;
-        if (pair) c = 0x10000 + ((c - 0xd800) << 10) + (s[++i] - 0xdc00u);
-        else if (c >= 0xd800 && c < 0xe000) c = 0xfffd; // непарный суррогат
-        if (c < 0x80) out += char(c);
-        else if (c < 0x800) out += {char(0xc0 | (c >> 6)), char(0x80 | (c & 63))};
-        else if (c < 0x10000) out += {char(0xe0 | (c >> 12)), char(0x80 | ((c >> 6) & 63)), char(0x80 | (c & 63))};
-        else out += {char(0xf0 | (c >> 18)), char(0x80 | ((c >> 12) & 63)), char(0x80 | ((c >> 6) & 63)), char(0x80 | (c & 63))};
-    }
-    return out;
-}
-
-std::string human(std::uint64_t bytes) {
-    const char* units[] = {"Б", "КБ", "МБ", "ГБ", "ТБ"};
-    double v = double(bytes);
-    int u = 0;
-    while (v >= 1024 && u < 4) v /= 1024, ++u;
-    char buf[32];
-    std::snprintf(buf, sizeof buf, u ? "%.1f %s" : "%.0f %s", v, units[u]);
-    return buf;
-}
 
 namespace {
 
@@ -111,13 +85,9 @@ bool write_plan(const std::filesystem::path& file, const Tree& tree, const City&
                      d.x1, d.z1, d.level, d.parent);
     std::fprintf(f, "];\nconst B=[\n");
     for (const Building& b : city.buildings) {
-        char date[32] = "";
-        const std::time_t when = b.mtime;
-        if (const std::tm* parts = b.mtime > 0 ? std::localtime(&when) : nullptr)
-            std::strftime(date, sizeof date, "%d.%m.%Y", parts);
         std::fprintf(f, "[%s,%.3f,%.3f,%.3f,%.3f,%d,'%s','%s',%u,%u],\n",
                      b.group ? "0" : json(tree.name(b.node)).c_str(), b.x, b.z, b.width, b.depth,
-                     int(b.type), human(b.size).c_str(), date, b.district, b.file_count);
+                     int(b.type), human(b.size).c_str(), date(b.mtime).c_str(), b.district, b.file_count);
     }
     std::fprintf(f, "];\n</script>%s</body></html>", kPage);
     const bool ok = !std::ferror(f);

@@ -50,6 +50,7 @@ struct Camera {
     float fov_y = 0.785398f; // 45 градусов
     float min_distance = 3.0f;
     float max_distance = 20000.0f;
+    float bound = 1e9f; // дальше этого от центра сдвиг не уводит
 
     [[nodiscard]] Vec3 eye() const {
         const float cp = std::cos(pitch);
@@ -95,13 +96,15 @@ struct Camera {
         return {eye(), normalize(f + r * nx + u * ny)};
     }
 
-    // Пересечение с землёй (y = 0). Пусто, если луч уходит в небо или
-    // попадает так далеко, что управлять по нему бессмысленно.
-    [[nodiscard]] std::optional<Vec3> ground_at(float px, float py, float w, float h) const {
+    // Пересечение с горизонтальной плоскостью y = height (по умолчанию земля).
+    // Пусто, если луч уходит в небо или попадает так далеко, что управлять по
+    // нему бессмысленно.
+    [[nodiscard]] std::optional<Vec3> ground_at(float px, float py, float w, float h,
+                                                float height = 0) const {
         const Ray q = ray(px, py, w, h);
         if (q.dir.y > -1e-4f) return std::nullopt;
-        const float t = -q.origin.y / q.dir.y;
-        if (t > distance * 12.0f) return std::nullopt;
+        const float t = (height - q.origin.y) / q.dir.y;
+        if (t <= 0 || t > distance * 12.0f) return std::nullopt;
         return q.origin + q.dir * t;
     }
 
@@ -110,23 +113,41 @@ struct Camera {
         pitch = std::clamp(pitch + dy_px * 0.005f, kMinPitch, kMaxPitch);
     }
 
-    // Земля «приклеена» к курсору: точка под ним остаётся под ним.
-    void pan(float x0, float y0, float x1, float y1, float w, float h) {
-        const auto a = ground_at(x0, y0, w, h);
-        const auto b = ground_at(x1, y1, w, h);
-        if (!a || !b) return;
-        target.x += a->x - b->x;
-        target.z += a->z - b->z;
+    // Точка, за которую схватились (её высота height), остаётся под курсором.
+    // Если курсор в небе, сдвигаем примерно на столько же пикселей.
+    void pan(float x0, float y0, float x1, float y1, float w, float h, float height = 0) {
+        const auto a = ground_at(x0, y0, w, h, height);
+        const auto b = ground_at(x1, y1, w, h, height);
+        Vec3 move;
+        if (a && b) {
+            move = *a - *b;
+        } else {
+            const float unit = 2.0f * std::tan(fov_y * 0.5f) * distance / h;
+            const Vec3 ahead{-std::sin(yaw), 0, -std::cos(yaw)};
+            move = basis().right * ((x0 - x1) * unit) + ahead * ((y1 - y0) * unit);
+        }
+        target.x = std::clamp(target.x + move.x, -bound, bound);
+        target.z = std::clamp(target.z + move.z, -bound, bound);
     }
 
-    // Зум к курсору: гомотетия с центром в точке земли под курсором, поэтому
-    // эта точка не сдвигается на экране.
-    void zoom_at(float factor, float px, float py, float w, float h) {
-        const float next = std::clamp(distance * factor, min_distance, max_distance);
-        const float k = next / distance;
-        const Vec3 pivot = ground_at(px, py, w, h).value_or(target);
-        target = pivot + (target - pivot) * k;
-        distance = next;
+    // Зум к точке pivot (крыша, стена или земля под курсором): глаз едет по
+    // прямой к ней, поэтому она не сдвигается на экране. Взгляд не поворачивается,
+    // а target снова оказывается на земле в центре окна.
+    void zoom_to(float factor, Vec3 pivot) {
+        const Vec3 from = eye();
+        const Vec3 f = basis().forward;
+        const float reach = std::sqrt(dot(from - pivot, from - pivot));
+        if (reach < 1e-4f) return;
+        float k = factor;
+        if (k < 1) k = std::min(1.0f, std::max(k, min_distance / reach));
+        // Расстояние до земли по центру окна линейно зависит от высоты глаза.
+        const float limit = max_distance * -f.y;
+        if (k > 1) k = std::max(1.0f, std::min(k, 1 + (limit - from.y) / std::max(from.y - pivot.y, 1e-3f)));
+        const Vec3 to = pivot + (from - pivot) * k;
+        if (to.y <= 0) return;
+        distance = to.y / -f.y;
+        target = to + f * distance;
+        target.y = 0;
     }
 
     // Плавно приближает камеру к goal. target и distance идут с одним
@@ -147,6 +168,68 @@ struct Camera {
         }
         return true;
     }
+};
+
+// Полёт к объекту: камера приподнимается, проносится над городом и опускается.
+// Путь по ван Вейку и Нёю: скорость картинки на экране постоянна.
+class Flight {
+public:
+    void start(const Camera& from, const Camera& to) {
+        from_ = from;
+        to_ = to;
+        // Крутимся в ближнюю сторону.
+        const float turn = std::remainder(to.yaw - from.yaw, 2 * Camera::kPi);
+        to_.yaw = from.yaw + turn;
+        const double dx = to.target.x - from.target.x, dz = to.target.z - from.target.z;
+        w0_ = from.distance;
+        const double w1 = to.distance;
+        path_ = std::sqrt(dx * dx + dz * dz);
+        if (path_ < 1e-3 * std::min(w0_, w1)) {
+            path_ = 0;
+            length_ = std::fabs(std::log(w1 / w0_)) / kRho;
+        } else {
+            const double r2 = kRho * kRho, d = w1 * w1 - w0_ * w0_, e = r2 * r2 * path_ * path_;
+            r0_ = -std::asinh((d + e) / (2 * w0_ * r2 * path_));
+            const double r1 = -std::asinh((d - e) / (2 * w1 * r2 * path_));
+            length_ = (r1 - r0_) / kRho;
+        }
+        duration_ = std::clamp(0.4 + 0.3 * length_, 0.5, 2.0);
+        time_ = 0;
+        active_ = true;
+    }
+    void stop() { active_ = false; }
+    [[nodiscard]] bool active() const { return active_; }
+
+    Camera advance(double dt) {
+        time_ += dt;
+        if (time_ >= duration_) {
+            active_ = false;
+            return to_;
+        }
+        const double t = time_ / duration_, a = t * t * t * (t * (t * 6 - 15) + 10);
+        const double s = a * length_;
+        double share = 0, w = 0; // пройденная доля пути и расстояние
+        if (path_ == 0) {
+            w = w0_ * std::exp((to_.distance > w0_ ? 1 : -1) * kRho * s);
+        } else {
+            const double r = kRho * s + r0_;
+            share = w0_ / (kRho * kRho) * (std::cosh(r0_) * std::tanh(r) - std::sinh(r0_)) / path_;
+            w = w0_ * std::cosh(r0_) / std::cosh(r);
+        }
+        Camera c = to_;
+        const Vec3 way = to_.target - from_.target;
+        c.target = from_.target + way * float(path_ == 0 ? a : share);
+        c.distance = float(w);
+        c.yaw = from_.yaw + (to_.yaw - from_.yaw) * float(a);
+        c.pitch = from_.pitch + (to_.pitch - from_.pitch) * float(a);
+        return c;
+    }
+
+private:
+    static constexpr double kRho = 1.4;
+    Camera from_, to_;
+    double w0_ = 1, r0_ = 0, path_ = 0, length_ = 0, duration_ = 1, time_ = 0;
+    bool active_ = false;
 };
 
 } // namespace diskcity

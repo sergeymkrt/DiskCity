@@ -21,8 +21,8 @@ $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory |
 if (-not $crt) { throw "Не найдены библиотеки Visual C++" }
 Copy-Item "$($crt.FullName)/*.dll" $dir
 
-# Замер без ограничения частотой монитора.
-"@echo off`r`nstart """" ""%~dp0DiskCity.exe"" --no-vsync --spin`r`n" |
+# Замер: выдуманный диск на миллион файлов, без ограничения частотой монитора.
+"@echo off`r`nstart """" ""%~dp0DiskCity.exe"" --demo 1000000 --no-vsync --spin`r`n" |
     Set-Content -NoNewline -Encoding ascii "$dir/bench-no-vsync.cmd"
 
 $need = "DiskCity.exe", "DiskCityScan.exe", "diskcity_scene.dll", "bamboo.dll", "dxcompiler.dll", "dxil.dll",

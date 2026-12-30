@@ -1,7 +1,9 @@
-// Этап 0: 10 тыс. кубов через BambouI, камера и счётчик кадров.
+// Окно: выбор папки, сканирование, город с камерой и выбором зданий.
+#include "loader.hpp"
 #include "platform.hpp"
 
 #include <diskcity/scene.hpp>
+#include <diskcity/text.hpp>
 
 #include <bamboo/bamboo.hpp>
 #include <bamboo/native/NativeModule.hpp>
@@ -12,7 +14,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,88 +23,218 @@ namespace dc = diskcity;
 
 namespace {
 
-constexpr int kRight = 1, kMiddle = 2; // номера кнопок GLFW
+constexpr int kRight = 1, kMiddle = 2;           // номера кнопок GLFW
+constexpr int kEscape = 256, kHome = 268;        // клавиши GLFW
+constexpr float kClickSlop = 5;                  // дальше этого нажатие уже сдвиг
+constexpr float kPoll = 0.1f;                    // как часто спрашивать фоновые потоки
 
 double now_seconds() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-std::vector<dc::scene::Box> make_boxes(int count) {
-    constexpr std::uint32_t kPalette[] = {0xffff8c5a, 0xffd06bff, 0xff5ad1ff,
-                                          0xff9dff7a, 0xffb48cff, 0xffd8c8b0};
-    std::mt19937 rng(7);
-    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
-    const int side = int(std::ceil(std::sqrt(double(count))));
-    const float step = 4.0f, half = side * step * 0.5f;
-    std::vector<dc::scene::Box> out;
-    out.reserve(size_t(count) + 1);
-    for (int i = 0; i < count; ++i) {
-        dc::scene::Box b;
-        b.x = (i % side + 0.5f) * step - half;
-        b.z = (i / side + 0.5f) * step - half;
-        b.width = 1.8f + unit(rng) * 1.2f;
-        b.depth = 1.8f + unit(rng) * 1.2f;
-        const float t = unit(rng);
-        b.height = 1.0f + 16.0f * t * t * t;
-        b.color = kPalette[rng() % std::size(kPalette)];
-        out.push_back(b);
-    }
-    dc::scene::Box ground;
-    ground.width = ground.depth = side * step + 8.0f;
-    ground.height = 1.0f;
-    ground.base = -1.0f;
-    ground.color = 0xff3a2420;
-    out.push_back(ground);
-    return out;
-}
-
 struct Options {
-    int count = 10000;
+    std::u16string path;
+    std::size_t demo_files = 0;
     bool vsync = true;
     bool spin = false;
-    double smoke_seconds = 0; // >0: поработать столько и выйти (проверка в CI)
+    double smoke_seconds = 0; // >0: показать город столько секунд и выйти (проверка в CI)
 };
 
 struct View {
+    enum class Screen { Start, Loading, City };
+
     Options options;
     std::shared_ptr<native::NativeSurface> surface;
     Ui* ui = nullptr;
 
+    // Что показываем
+    Screen screen = Screen::Start;
+    std::vector<dc::platform::Drive> drives;
+    dc::Later<std::vector<dc::platform::Drive>> drives_later;
+    dc::Later<std::u16string> folder_later;
+    std::unique_ptr<dc::Loader> loader;
+    std::unique_ptr<dc::LoadedCity> city;
+    std::string message; // почему прошлое сканирование не удалось
+    std::uint32_t hovered = dc::kNoBox, selected = dc::kNoBox;
+    bool polling = false;
+
+    // Камера и мышь
     dc::Camera camera, goal, home;
+    dc::Flight flight;
     Rect area{0, 0, 1, 1};
-    float mouse_x = 0, mouse_y = 0;
-    bool panning = false, drag_started = false, rotating = false, spinning = false;
+    float mouse_x = 0, mouse_y = 0, press_x = 0, press_y = 0, grab_height = 0;
+    bool mouse_inside = false, pressed = false, panning = false, drag_started = false;
+    bool rotating = false, spinning = false;
+    double last_click = -10;
+    float last_click_x = 0, last_click_y = 0;
 
+    // Кадры
     bool ticking = false;
-    double last_tick = 0, sample_time = 0;
+    double last_tick = 0, sample_time = 0, shown_at = 0;
     std::uint64_t sample_frames = 0;
-    double started = 0;
     int exit_code = 0;
-    std::string status = "Запуск…";
+    std::string status;
 
-    void load(int count) {
-        options.count = count;
-        dc::scene::set_boxes(make_boxes(count));
+    // Перестроить панели. Город перерисовываем вместе с ними: иначе BambouI
+    // обновляет только изменившиеся куски, и новая карточка выходит с дырами.
+    void refresh() {
+        surface->request_invalidate();
+        ui->request_repaint();
+    }
+
+    // ---- Загрузка ----
+
+    void open(std::unique_ptr<dc::Loader> next) {
+        loader = std::move(next);
+        message.clear();
+        screen = Screen::Loading;
+        poll();
+        refresh();
+    }
+
+    void show_start(std::string why = {}) {
+        loader.reset();
+        message = std::move(why);
+        screen = Screen::Start;
+        drives_later = dc::Later<std::vector<dc::platform::Drive>>::run(dc::platform::drives);
+        set_hovered(dc::kNoBox);
+        poll();
+        refresh();
+    }
+
+    void back_to_city() {
+        screen = Screen::City;
+        message.clear();
+        refresh();
+    }
+
+    void show_city(std::unique_ptr<dc::LoadedCity> next) {
+        city = std::move(next);
+        loader.reset();
+        screen = Screen::City;
+        hovered = selected = dc::kNoBox;
+        dc::scene::set_marks(hovered, selected);
+        dc::scene::set_city(city->model.boxes, city->model.clusters);
         home = dc::Camera{};
-        home.distance = std::sqrt(float(count)) * 4.0f * 1.15f;
-        home.max_distance = home.distance * 6.0f;
-        camera = goal = home;
-        dc::scene::set_camera(camera);
+        home.pitch = 0.8f;
+        home.distance = 1550;
+        // Ближний угол из-за перспективы крупнее, поэтому центр кадра чуть ближе к нам.
+        home.target = {std::sin(home.yaw) * 90, 0, std::cos(home.yaw) * 90};
+        home.max_distance = 4000;
+        home.bound = 700;
+        // Город открывается коротким снижением.
+        camera = home;
+        camera.distance = home.max_distance * 0.7f;
+        camera.yaw -= 0.5f;
+        shown_at = now_seconds();
+        fly(home);
+        refresh();
+    }
+
+    // Фоновые потоки не будят окно сами, поэтому спрашиваем их, пока есть кого.
+    void poll() {
+        if (polling) return;
+        polling = true;
+        ui->schedule_after(kPoll, [this] {
+            polling = false;
+            if (auto d = drives_later.take()) {
+                drives = std::move(*d);
+                refresh();
+            }
+            if (auto f = folder_later.take()) {
+                if (!f->empty()) open(std::make_unique<dc::Loader>(*f));
+                refresh();
+            }
+            if (loader) {
+                using State = dc::Loader::State;
+                switch (loader->state()) {
+                case State::Ready: show_city(loader->take()); break;
+                case State::Failed:
+                    if (options.smoke_seconds > 0) {
+                        std::fprintf(stderr, "smoke: %s\n", loader->error().c_str());
+                        exit_code = 4;
+                        ui->window_close();
+                    }
+                    show_start(loader->error());
+                    break;
+                case State::Cancelled: show_start(); break;
+                default: break;
+                }
+                refresh();
+            }
+            if (loader || drives_later.pending() || folder_later.pending()) poll();
+        });
+    }
+
+    // ---- Город под курсором ----
+
+    std::optional<dc::PickIndex::Hit> hit_at(float x, float y) const {
+        if (!city || screen != Screen::City) return std::nullopt;
+        return city->model.pick.hit(camera.ray(x, y, area.w, area.h));
+    }
+
+    void mark() {
+        dc::scene::set_marks(hovered, selected);
+        refresh();
+    }
+
+    void set_hovered(std::uint32_t box) {
+        if (std::exchange(hovered, box) != box) mark();
+    }
+
+    void update_hover() {
+        const bool look = mouse_inside && !panning && !rotating && !flight.active();
+        const auto h = look ? hit_at(mouse_x, mouse_y) : std::nullopt;
+        set_hovered(h ? h->box : dc::kNoBox);
+    }
+
+    void click(float x, float y) {
+        const double now = now_seconds();
+        const bool twice = now - last_click < dc::platform::double_click_seconds() &&
+                           std::hypot(x - last_click_x, y - last_click_y) < kClickSlop * 2;
+        last_click = twice ? -10 : now;
+        last_click_x = x;
+        last_click_y = y;
+        if (twice) return fly_to(selected);
+        const auto h = hit_at(x, y);
+        selected = h ? h->box : dc::kNoBox;
+        mark();
+    }
+
+    void fly_to(std::uint32_t box) {
+        if (!city) return;
+        const dc::CityModel& m = city->model;
+        if (const auto d = m.district_of(box); d != dc::CityModel::kNone)
+            fly(d == 0 ? home : dc::frame_district(camera, m.city.districts[d]));
+        else if (m.building_of(box) != dc::CityModel::kNone)
+            fly(dc::frame_box(camera, m.boxes[box]));
+    }
+
+    void fly(const dc::Camera& to) {
+        flight.start(camera, to);
+        goal = to;
         wake();
     }
 
+    // Человек взялся за камеру сам: полёт прерывается там, где застали.
+    void take_control() {
+        if (!flight.active()) return;
+        flight.stop();
+        goal = camera;
+    }
+
+    // ---- Кадры ----
+
     std::string describe(double fps) const {
         const auto s = dc::scene::stats();
-        char buf[192];
+        char buf[160];
         if (fps > 0)
-            std::snprintf(buf, sizeof buf, "%.0f fps  ·  %.2f мс  ·  %d кубов  ·  %ux%u  ·  кадр %llu",
-                          fps, 1000.0 / fps, options.count, s.pixel_width, s.pixel_height,
-                          (unsigned long long)s.frames);
+            std::snprintf(buf, sizeof buf, "%.0f fps  ·  %.2f мс  ·  %ux%u  ·  в кадре: ", fps,
+                          1000.0 / fps, s.pixel_width, s.pixel_height);
         else
-            std::snprintf(buf, sizeof buf, "Покой: кадры не рисуются  ·  %d кубов  ·  кадр %llu",
-                          options.count, (unsigned long long)s.frames);
-        return buf;
+            std::snprintf(buf, sizeof buf, "Покой, кадры не рисуются  ·  на экране: ");
+        return buf + dc::grouped(s.boxes);
     }
 
     // Кадры идут только пока что-то движется.
@@ -122,13 +253,19 @@ struct View {
         last_tick = now;
         // Отпускание кнопки за пределами окна до нас не доходит.
         if (rotating && !dc::platform::secondary_button_down()) rotating = false;
-        if (spinning) {
-            goal.yaw += dt * 0.35f;
-            camera.yaw += dt * 0.35f;
+        bool moving = true;
+        if (flight.active()) {
+            camera = flight.advance(dt);
+        } else {
+            if (spinning) {
+                goal.yaw += dt * 0.35f;
+                camera.yaw += dt * 0.35f;
+            }
+            moving = camera.approach(goal, dt);
         }
-        const bool moving = camera.approach(goal, dt);
         dc::scene::set_camera(camera);
         surface->request_invalidate();
+        update_hover();
 
         if (now - sample_time >= 0.5) {
             const auto frames = dc::scene::stats().frames;
@@ -138,9 +275,10 @@ struct View {
             sample_time = now;
             sample_frames = frames;
         }
-        if (options.smoke_seconds > 0 && now - started > options.smoke_seconds) return finish_smoke();
+        if (options.smoke_seconds > 0 && city && now - shown_at > options.smoke_seconds)
+            return finish_smoke();
 
-        if (moving || spinning || panning || rotating) {
+        if (moving || flight.active() || spinning || panning || rotating) {
             ui->schedule_after(0.0f, [this] { tick(); });
         } else {
             ticking = false;
@@ -150,140 +288,357 @@ struct View {
 
     void finish_smoke() {
         const auto s = dc::scene::stats();
-        const bool ok = s.frames > 3 && s.uploads == 1 && !surface->failed();
-        std::fprintf(stderr, "smoke: frames=%llu uploads=%llu boxes=%u size=%ux%u failed=%d\n",
+        const auto centre = hit_at(area.w / 2, area.h / 2);
+        const bool ok = s.frames > 3 && s.uploads == 1 && s.boxes > 0 && centre && !surface->failed();
+        std::fprintf(stderr, "smoke: frames=%llu uploads=%llu boxes=%u size=%ux%u pick=%d failed=%d\n",
                      (unsigned long long)s.frames, (unsigned long long)s.uploads, s.boxes,
-                     s.pixel_width, s.pixel_height, int(surface->failed()));
+                     s.pixel_width, s.pixel_height, int(centre.has_value()), int(surface->failed()));
+        std::fprintf(stderr, "smoke: buildings=%zu files=%llu bytes=%llu denied=%llu\n",
+                     city->model.city.buildings.size(), (unsigned long long)city->scan.files,
+                     (unsigned long long)city->scan.bytes, (unsigned long long)city->scan.denied);
         exit_code = ok ? 0 : 3;
         ui->window_close();
     }
+
+    // ---- Мышь ----
 
     void pointer(float x, float y) {
         if (rotating && dc::platform::secondary_button_down()) {
             goal.rotate(x - mouse_x, y - mouse_y);
             wake();
-        } else if (panning) {
-            // Сдвиг без сглаживания: земля держится точно под курсором.
-            goal.pan(mouse_x, mouse_y, x, y, area.w, area.h);
-            camera = goal;
-            wake();
+        } else if (pressed) {
+            if (!panning && std::hypot(x - press_x, y - press_y) > kClickSlop) {
+                panning = true;
+                goal = camera; // не тащим землю посреди докрутки зума
+                const auto h = hit_at(press_x, press_y);
+                // Держим за ту высоту, за которую схватились, но не выше глаз.
+                grab_height = h ? std::clamp(h->point.y, 0.0f, camera.eye().y * 0.7f) : 0;
+                mouse_x = press_x;
+                mouse_y = press_y;
+            }
+            if (panning) {
+                // Сдвиг без сглаживания: город держится точно под курсором.
+                goal.pan(mouse_x, mouse_y, x, y, area.w, area.h, grab_height);
+                camera = goal;
+                wake();
+            }
         }
         mouse_x = x;
         mouse_y = y;
+        if (!ticking) update_hover();
+        if (hovered != dc::kNoBox) { // подсказка идёт за курсором
+            refresh();
+        }
     }
 
-    Element button(const char* label, bool active, std::function<void()> action) {
-        Element b = text(label);
-        b.text_size(13).text_color(active ? rgb(0x0B0E1A) : rgb(0xDDE6FF));
-        b.text_selectable(false);
-        Element box = div();
-        box.flex().items_center().px(12).py(7).rounded(9);
-        box.bg(active ? rgb(0x9FE8FF) : rgba(0x9FE8FF, 34));
-        box.cursor(Cursor::Hand);
-        box.on_click(std::move(action));
-        box.child(b);
-        return box;
-    }
-
-    Element build(Ui& host) {
-        ui = &host;
-        surface->set_scale(host.scale());
-
-        Element city = div();
-        city.key("city").absolute().top(0).left(0).size_full();
-        city.custom_paint(surface);
-        city.cursor(Cursor::Arrow);
-        city.on_layout([this](Rect r) {
-            area = r;
-            surface->resize(std::uint32_t(r.w + 0.5f), std::uint32_t(r.h + 0.5f));
-        });
+    void bind_mouse(Element& e) {
         // Не on_pointer_down: он требует focusable, а окно с фокусом BambouI
         // будит дважды в секунду ради мигания каретки, даже в покое.
-        city.on_drag_begin([this](float) {
-            panning = drag_started = true;
-            camera = goal; // не тащим землю посреди докрутки зума
+        e.on_drag_begin([this](float) {
+            pressed = drag_started = true;
+            panning = false;
+            take_control();
         });
-        city.on_drag_xy([this](float nx, float ny) {
+        e.on_drag_xy([this](float nx, float ny) {
             const float x = nx * area.w, y = ny * area.h;
             if (std::exchange(drag_started, false)) {
-                mouse_x = x;
-                mouse_y = y;
+                mouse_x = press_x = x;
+                mouse_y = press_y = y;
             }
             pointer(x, y);
         });
-        city.on_drag_end([this](float) { panning = false; });
-        city.on_hover_move([this](float x, float y) {
-            if (!panning) pointer(x, y);
+        e.on_drag_end([this](float) {
+            pressed = false;
+            if (!std::exchange(panning, false)) click(press_x, press_y);
+            wake();
         });
-        city.on_pointer_button([this](int button, int action, int, float x, float y) {
+        e.on_hover_move([this](float x, float y) {
+            mouse_inside = true;
+            if (!pressed) pointer(x, y);
+        });
+        e.on_hover_leave([this] {
+            mouse_inside = false;
+            if (!pressed) update_hover();
+        });
+        e.on_pointer_button([this](int button, int action, int, float x, float y) {
             if (button != kRight && button != kMiddle) return false;
             rotating = action != 0;
+            take_control();
             mouse_x = x;
             mouse_y = y;
-            return true;
-        });
-        city.on_wheel([this](float, float dy) {
-            goal.zoom_at(std::pow(0.85f, dy), mouse_x, mouse_y, area.w, area.h);
             wake();
             return true;
         });
+        e.on_wheel([this](float, float dy) {
+            if (!city) return true;
+            take_control();
+            const auto h = hit_at(mouse_x, mouse_y);
+            const auto ground = goal.ground_at(mouse_x, mouse_y, area.w, area.h);
+            goal.zoom_to(std::pow(0.85f, dy), h ? h->point : ground.value_or(goal.target));
+            wake();
+            return true;
+        });
+    }
 
-        Element label = text(status);
-        label.text_size(15).text_color(rgb(0xEAF2FF)).text_selectable(false);
-        label.w(px(620)).key("status");
+    // ---- Интерфейс ----
+
+    static Element label(const std::string& s, float size, std::uint32_t color) {
+        Element e = text(s);
+        e.text_size(size).text_color(rgb(color)).text_selectable(false);
+        return e;
+    }
+
+    static Element card() {
+        Element c = div();
+        c.flex_col().gap(8).px(16).py(14).rounded(14);
+        c.bg(rgba(0x0A0F22, 214)).border(1.0f, rgba(0x9FE8FF, 51));
+        c.ignore_drag(); // иначе сдвиг города перехватит нажатия на кнопки
+        return c;
+    }
+
+    static Element button(const std::string& name, bool active, std::function<void()> action) {
+        Element box = div();
+        box.flex().items_center().px(12).py(7).rounded(9);
+        box.bg(active ? rgb(0x9FE8FF) : rgba(0x9FE8FF, 34));
+        box.cursor(Cursor::Hand).on_click(std::move(action));
+        box.child(label(name, 13, active ? 0x0B0E1A : 0xDDE6FF));
+        return box;
+    }
+
+    // Слой на всё окно, который ставит карточку по центру.
+    static Element centered(Element&& content) {
+        Element layer = div();
+        layer.absolute().top(0).left(0).size_full().flex().items_center().justify_center();
+        layer.child(std::move(content));
+        return layer;
+    }
+
+    Element start_card() {
+        Element c = card();
+        c.w(px(440)).gap(12).px(24).py(22);
+        c.child(label("DiskCity", 26, 0xEAF2FF));
+        c.child(label("Выберите, что показать городом. Читается только список файлов: "
+                      "сами файлы не открываются и не меняются.", 13, 0x9FB0D8));
+        if (!message.empty()) c.child(label(message, 14, 0xFFB03A));
+        if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, 0x9FB0D8));
+        for (const auto& d : drives) {
+            Element row = div();
+            row.flex().items_center().justify_between().px(14).py(10).rounded(10);
+            row.bg(rgba(0x9FE8FF, 28)).cursor(Cursor::Hand);
+            row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root)); });
+            row.child(label(dc::utf8(d.root) + (d.label.empty() ? "" : "  " + dc::utf8(d.label)), 15,
+                            0xEAF2FF));
+            if (d.total)
+                row.child(label("занято " + dc::human(d.used) + " из " + dc::human(d.total), 13, 0x9FB0D8));
+            c.child(row);
+        }
+        Element row = div();
+        row.flex().gap(8);
+        const bool choosing = folder_later.pending();
+        row.child(button(choosing ? "Окно выбора открыто…" : "Выбрать папку…", !choosing, [this] {
+            if (folder_later.pending()) return;
+            folder_later = dc::Later<std::u16string>::run(dc::platform::choose_folder);
+            poll();
+            refresh();
+        }));
+        if (city) row.child(button("Назад к городу", false, [this] { back_to_city(); }));
+        c.child(row);
+        return c;
+    }
+
+    Element loading_card() {
+        Element c = card();
+        c.w(px(440)).gap(12).px(24).py(22);
+        const dc::ScanProgress p = loader->progress();
+        const std::uint64_t used = loader->used_bytes();
+        const bool building = loader->state() == dc::Loader::State::Building;
+        c.child(label(building ? "Строю город…" : "Сканирую…", 20, 0xEAF2FF));
+        if (used > 0) {
+            const float share = building ? 1.0f : std::min(0.99f, float(double(p.bytes) / double(used)));
+            Element track = div(), fill = div();
+            track.w(px(392)).h(px(6)).rounded(3).bg(rgba(0x9FE8FF, 34));
+            fill.w(px(std::max(6.0f, 392 * share))).h(px(6)).rounded(3).bg(rgb(0x9FE8FF));
+            track.child(fill);
+            c.child(track);
+        }
+        c.child(label(dc::files_count(p.files) + "  ·  " + dc::human(p.bytes), 15, 0xEAF2FF));
+        Element where = label(dc::utf8(p.current), 12, 0x9FB0D8);
+        where.w(px(392)).ellipsis();
+        c.child(where);
+        Element row = div();
+        row.flex().child(button("Отмена (Esc)", false, [this] { cancel_loading(); }));
+        c.child(row);
+        return c;
+    }
+
+    void cancel_loading() {
+        loader->cancel();
+        show_start();
+    }
+
+    Element summary_card() {
+        const dc::Node& root = city->tree[city->tree.root()];
+        Element c = card();
+        c.absolute().top(16).left(16).max_w(px(560));
+        Element name = label(dc::utf8(city->tree.path(city->tree.root())), 17, 0xEAF2FF);
+        name.max_w(px(528)).ellipsis();
+        c.child(name);
+        c.child(label(dc::human(root.size) + "  ·  " + dc::files_count(root.file_count), 13, 0x9FB0D8));
+        if (const auto n = city->scan.denied + city->scan.failed)
+            c.child(label("Папок без доступа пропущено: " + dc::grouped(n), 12, 0x9FB0D8));
+        Element row = div();
+        row.flex().gap(8);
+        row.child(button("Весь город", false, [this] { fly(home); }));
+        row.child(button("Другая папка", false, [this] { show_start(); }));
+        c.child(row);
+        return c;
+    }
+
+    Element legend() {
+        Element c = card();
+        c.absolute().bottom(16).right(16).gap(6).px(14).py(10);
+        Element row = div();
+        row.flex().items_center().gap(14);
+        for (int i = 0; i < dc::kFileTypeCount; ++i) {
+            const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
+            Element item = div(), dot = div();
+            dot.w(px(10)).h(px(10)).rounded(3).bg(rgb(dc::type_color(type)));
+            item.flex().items_center().gap(6);
+            item.child(dot).child(label(dc::type_name(type), 12, 0xDDE6FF));
+            row.child(item);
+        }
+        c.child(row);
+        c.child(label("Чем свежее файл, тем ярче здание", 11, 0x9FB0D8));
+        return c;
+    }
+
+    struct Facts {
+        std::string title, line, path;
+    };
+    Facts facts(std::uint32_t box) const {
+        const dc::Tree& tree = city->tree;
+        const dc::CityModel& m = city->model;
+        Facts f;
+        if (const auto d = m.district_of(box); d != dc::CityModel::kNone) {
+            const dc::NodeId id = m.city.districts[d].node;
+            const dc::Node& n = tree[id];
+            f.title = (id == tree.root() ? "" : "Папка ") + dc::utf8(tree.name(id));
+            f.line = dc::human(n.size) + "  ·  " + dc::files_count(n.file_count);
+            f.path = dc::utf8(tree.path(id));
+        } else if (const auto i = m.building_of(box); i != dc::CityModel::kNone) {
+            const dc::Building& b = m.city.buildings[i];
+            f.title = b.group ? "Ещё " + dc::files_count(b.file_count) : dc::utf8(tree.name(b.node));
+            f.line = dc::human(b.size) + (b.group ? "  ·  мелкие, показаны вместе"
+                                                  : std::string("  ·  ") + dc::type_name(b.type));
+            if (const std::string when = dc::date(b.mtime); !when.empty() && !b.group)
+                f.line += "  ·  изменён " + when;
+            f.path = dc::utf8(tree.path(b.node));
+        }
+        return f;
+    }
+
+    Element tooltip() {
+        const Facts f = facts(hovered);
+        Element c = card();
+        c.absolute().gap(3).px(12).py(8).rounded(10).max_w(px(420));
+        c.ignore_pointer();
+        // У края окна подсказка переходит на другую сторону от курсора.
+        if (mouse_x > area.w - 440) c.right(area.w - mouse_x + 14);
+        else c.left(mouse_x + 16);
+        if (mouse_y > area.h - 90) c.bottom(area.h - mouse_y + 10);
+        else c.top(mouse_y + 18);
+        Element title = label(f.title, 14, 0xEAF2FF);
+        title.max_w(px(396)).ellipsis();
+        c.child(title).child(label(f.line, 12, 0x9FB0D8));
+        return c;
+    }
+
+    Element selection_card() {
+        const Facts f = facts(selected);
+        Element c = card();
+        c.absolute().bottom(16).left(16).w(px(440));
+        Element title = label(f.title, 16, 0xEAF2FF);
+        title.w(px(408)).ellipsis();
+        Element path = label(f.path, 12, 0x9FB0D8);
+        path.w(px(408));
+        c.child(title).child(label(f.line, 13, 0xDDE6FF)).child(path);
+        Element row = div();
+        row.flex().gap(8);
+        row.child(button("Подлететь", false, [this] { fly_to(selected); }));
+        row.child(button("Снять выбор (Esc)", false, [this] { deselect(); }));
+        c.child(row);
+        return c;
+    }
+
+    void deselect() {
+        selected = dc::kNoBox;
+        mark();
+    }
+
+    bool key(int code) {
+        if (code == kEscape && screen == Screen::Loading) cancel_loading();
+        else if (code == kEscape && screen == Screen::Start && city) back_to_city();
+        else if (code == kEscape && screen == Screen::City && selected != dc::kNoBox) deselect();
+        else if (code == kHome && screen == Screen::City) fly(home);
+        else return false;
+        return true;
+    }
+
+    Element build(Ui& host) {
+        if (!ui) {
+            ui = &host;
+            host.add_global_key_handler([this](const GlobalKeyEvent& e) {
+                return KeyResult{.handled = e.pressed() && key(e.key)};
+            });
+            if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
+            else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path));
+            else show_start();
+        }
+        surface->set_scale(host.scale());
+
+        Element world = div();
+        world.key("city").absolute().top(0).left(0).size_full();
+        world.custom_paint(surface);
+        world.cursor(Cursor::Arrow);
+        world.on_layout([this](Rect r) {
+            area = r;
+            surface->resize(std::uint32_t(r.w + 0.5f), std::uint32_t(r.h + 0.5f));
+        });
+        if (screen == Screen::City) bind_mouse(world);
+
+        Element root = div();
+        root.size_full().bg(rgb(0x090A17));
+        root.child(world);
         // Не Signal: BambouI при обновлении через Signal перерисовывает только
         // прямоугольник подписи, и сдвиг города в том же кадре теряется.
         host.set_paint_update([this] {
             if (Element e = ui->find("status"); e.valid()) e.text_value(status);
         });
-        Element hint = text("Левая кнопка: сдвиг  ·  правая или средняя: вращение  ·  колесо: зум к курсору");
-        hint.text_size(12).text_color(rgb(0x9FB0D8)).text_selectable(false);
-
-        Element row = div();
-        row.flex().gap(8);
-        row.child(button("10 тыс. кубов", options.count == 10000, [this] {
-            load(10000);
-            ui->request_repaint();
-        }));
-        row.child(button("100 тыс. кубов", options.count == 100000, [this] {
-            load(100000);
-            ui->request_repaint();
-        }));
-        row.child(button("Непрерывное вращение", spinning, [this] {
-            spinning = !spinning;
-            wake();
-            ui->request_repaint();
-        }));
-        row.child(button("Сбросить камеру", false, [this] {
-            goal = home;
-            wake();
-        }));
-
-        Element panel = div();
-        panel.absolute().top(16).left(16).flex_col().gap(10).px(16).py(14).rounded(14);
-        panel.bg(rgba(0x0A0F22, 204)).border(1.0f, rgba(0x9FE8FF, 51));
-        panel.ignore_drag(); // иначе перетаскивание города перехватит нажатия на кнопки
-        panel.child(label).child(hint).child(row);
-
-        Element root = div();
-        root.size_full().bg(rgb(0x090A17));
-        root.child(city).child(panel);
-        if (started == 0) {
-            started = now_seconds();
-            wake();
+        if (screen == Screen::Start) root.child(centered(start_card()));
+        if (screen == Screen::Loading) root.child(centered(loading_card()));
+        if (screen == Screen::City) {
+            root.child(summary_card()).child(legend());
+            Element meter = label(status, 12, 0x9FB0D8);
+            meter.key("status").absolute().top(16).right(16).w(px(420));
+            meter.ignore_pointer();
+            root.child(meter);
+            if (selected != dc::kNoBox) root.child(selection_card());
+            if (hovered != dc::kNoBox) root.child(tooltip());
         }
         return root;
     }
 };
 
-Options parse(int argc, char** argv) {
+Options parse(const std::vector<std::u16string>& args) {
     Options o;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "--no-vsync") o.vsync = false;
-        else if (a == "--spin") o.spin = true;
-        else if (a == "--cubes" && i + 1 < argc) o.count = std::clamp(std::atoi(argv[++i]), 1, 1000000);
-        else if (a == "--smoke" && i + 1 < argc) o.smoke_seconds = std::atof(argv[++i]);
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto number = [&] { return std::atof(dc::utf8(args[++i]).c_str()); };
+        const bool more = i + 1 < args.size();
+        if (args[i] == u"--no-vsync") o.vsync = false;
+        else if (args[i] == u"--spin") o.spin = true;
+        else if (args[i] == u"--demo" && more) o.demo_files = std::size_t(std::clamp(number(), 1.0, 5e6));
+        else if (args[i] == u"--smoke" && more) o.smoke_seconds = number();
+        else o.path = args[i];
     }
     if (o.smoke_seconds > 0) o.spin = true;
     return o;
@@ -292,8 +647,8 @@ Options parse(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const Options options = parse(argc, argv);
     dc::platform::init_process();
+    const Options options = parse(dc::platform::arguments(argc, argv));
 
     std::string error;
     // DLL рендера уже загружена вместе с программой, поэтому имени без пути
@@ -314,10 +669,9 @@ int main(int argc, char** argv) {
     surface->set_repaint_callback([&view] {
         if (view.ui) view.ui->request_paint();
     });
-    view.load(options.count);
 
     WindowOptions window;
-    window.title = "DiskCity · этап 0";
+    window.title = "DiskCity";
     window.width = 1280;
     window.height = 800;
     window.vsync = options.vsync;
