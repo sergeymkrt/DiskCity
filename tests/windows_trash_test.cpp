@@ -1,5 +1,5 @@
 // Настоящая корзина Windows. Удаляются только файлы из временной папки, которую
-// тест сам создал. В корзине после него остаются два крошечных файла.
+// тест сам создал. В корзине после него остаётся несколько крошечных файлов.
 #include "check.hpp"
 
 #include <diskcity/windows_fs.hpp>
@@ -33,85 +33,6 @@ static TrashCheck ask(const fs::path& p) {
     return c;
 }
 static int shell(const std::wstring& command) { return _wsystem((command + L" >nul 2>&1").c_str()); }
-
-// ВРЕМЕННО: что делает Windows с нашими флагами без наших проверок.
-#include <shobjidl.h>
-#include <atomic>
-#include <thread>
-static void raw_now(const char* what, const std::wstring& path, DWORD extra);
-static void raw(const char* what, const std::wstring& path, DWORD extra) {
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    std::printf("   PROBE %s start\n", what);
-    std::thread([=] { raw_now(what, path, extra); *done = true; }).detach();
-    for (int i = 0; i < 100 && !*done; ++i) Sleep(100);
-    if (*done) return;
-    std::printf("   PROBE %s hangs, there %d\n", what, int(there(path)));
-    EnumWindows([](HWND w, LPARAM) -> BOOL {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(w, &pid);
-        char t[200] = "";
-        GetWindowTextA(w, t, 200);
-        if (pid == GetCurrentProcessId() && IsWindowVisible(w)) {
-            std::printf("   PROBE window '%s'\n", t);
-            PostMessageW(w, WM_CLOSE, 0, 0);
-        }
-        return TRUE;
-    }, 0);
-    Sleep(2000);
-    std::printf("   PROBE %s after close: done %d, there %d\n", what, int(*done), int(there(path)));
-}
-static void raw_now(const char* what, const std::wstring& path, DWORD extra) {
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const HANDLE h = CreateFileW((L"\\\\?\\" + path).c_str(), FILE_READ_ATTRIBUTES, 7, nullptr, OPEN_EXISTING, 0, nullptr);
-    IFileOperation* op = nullptr;
-    IShellItem* item = nullptr;
-    HRESULT a = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
-    op->SetOperationFlags(FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE | extra);
-    a = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item));
-    HRESULT b = E_FAIL;
-    if (SUCCEEDED(a)) { op->DeleteItem(item, nullptr); b = op->PerformOperations(); }
-    wchar_t where[2000] = L"";
-    const DWORD n = GetFinalPathNameByHandleW(h, where, 2000, 0);
-    std::wstring tail = where;
-    std::printf("   PROBE %s: item 0x%08lx, op 0x%08lx, still there %d, final len %lu, in bin %d\n", what, (unsigned long)a, (unsigned long)b,
-                int(there(path)), n, int(tail.find(L"ecycle") != tail.npos || tail.find(L"RECYCLE") != tail.npos));
-    std::fflush(stdout);
-    CloseHandle(h);
-}
-static void probe(const fs::path& base) {
-    std::wstring deep = base.wstring();
-    for (int i = 0; i < 5; ++i) deep += L"\\" + std::wstring(50, L'l');
-    fs::create_directories(L"\\\\?\\" + deep);
-    write(L"\\\\?\\" + deep + L"\\a.txt", "x");
-    raw("long+warn", deep + L"\\a.txt", FOF_WANTNUKEWARNING);
-    write(L"\\\\?\\" + deep + L"\\b.txt", "x");
-    raw("long", deep + L"\\b.txt", 0);
-    wchar_t volume[300], guid[300];
-    GetVolumePathNameW(base.c_str(), volume, 300);
-    GetVolumeNameForVolumeMountPointW(volume, guid, 300);
-    std::wstring key = guid;
-    key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + key.substr(key.find(L'{'), 38);
-    DWORD cap = 0, nuke = 0, size = 4;
-    std::printf("   PROBE capacity read %ld", RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"MaxCapacity", RRF_RT_REG_DWORD, nullptr, &cap, &size));
-    size = 4;
-    std::printf(", nuke read %ld", RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"NukeOnDelete", RRF_RT_REG_DWORD, nullptr, &nuke, &size));
-    ULARGE_INTEGER total{};
-    GetDiskFreeSpaceExW(volume, nullptr, &total, nullptr);
-    std::printf(": cap %lu MB, nuke %lu, ours %llu MB\n", cap, nuke, (unsigned long long)default_bin_capacity(total.QuadPart) >> 20);
-    // Файл больше корзины по-настоящему: разреженный.
-    for (const DWORD extra : {DWORD(FOF_WANTNUKEWARNING), DWORD(0)}) {
-        const fs::path f = base / L"big.bin";
-        const HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        DWORD n = 0;
-        DeviceIoControl(h, 0x900c4, nullptr, 0, nullptr, 0, &n, nullptr);
-        LARGE_INTEGER end;
-        end.QuadPart = 1ll << 40;
-        SetFilePointerEx(h, end, nullptr, FILE_BEGIN);
-        SetEndOfFile(h);
-        CloseHandle(h);
-        raw(extra ? "big+warn" : "big", f.wstring(), extra);
-    }
-}
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -189,7 +110,7 @@ int main() {
         write(L"\\\\?\\" + f.wstring(), "deep");
         check(ask(f).refusal == R::PathTooLong && there(f), "path over 260 characters is refused, not erased");
         // Почти предельная длина ещё годится. Длиннее Windows стёрла бы файл молча.
-        for (const std::size_t length : {240, 247, 248, 255, 258, 259}) {
+        for (const std::size_t length : {247, 248, 255, 256, 259}) {
             fs::path p = base;
             while (p.wstring().size() + 60 < length) p /= std::wstring(40, L'п');
             fs::create_directories(p);
@@ -197,7 +118,9 @@ int main() {
             write(L"\\\\?\\" + p.wstring(), "edge");
             const TrashResult r = move_to_trash(ask(p));
             std::printf("   length %zu: %d, %d\n", length, int(r.state), int(r.refusal));
-            check(p.wstring().size() == length && r.state == S::Moved, "path just under the limit goes to the bin");
+            check(p.wstring().size() == length, "test path has the right length");
+            if (length <= 255) check(r.state == S::Moved, "path just under the limit goes to the bin");
+            else check(r.refusal == R::PathTooLong && there(p), "a longer one stays");
         }
     }
     { // Папки, ссылки и обходные пути к системным файлам.
@@ -264,7 +187,6 @@ int main() {
         fs::remove(f, ec);
     }
 
-    if (std::getenv("GITHUB_ACTIONS")) probe(base); // ВРЕМЕННО
     fs::remove_all(L"\\\\?\\" + base.wstring(), ec);
     check(!fs::exists(base), "temp folder is cleaned up");
     return failures;

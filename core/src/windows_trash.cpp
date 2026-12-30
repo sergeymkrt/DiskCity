@@ -195,8 +195,10 @@ TrashRefusal inspect(const std::u16string& path, TrashCheck& c) {
     wchar_t shell[32768];
     const DWORD n = GetFullPathNameW(w(real), DWORD(std::size(shell)), shell, nullptr);
     if (n == 0 || n >= std::size(shell) || u16(shell) != real) return TrashRefusal::BadName;
-    // Такой файл Windows стирает мимо корзины и молчит, даже если просить предупредить.
-    if (real.size() >= MAX_PATH) return TrashRefusal::PathTooLong;
+    // Проверено: файл с путём от 260 знаков Windows стирает мимо корзины и молчит, даже
+    // если просить предупредить. При 258 и 259 отказывается сама.
+    constexpr std::size_t kLongestInBin = 255;
+    if (real.size() > kLongestInBin) return TrashRefusal::PathTooLong;
 
     if (const auto bin = check_recycle_bin(c); bin != TrashRefusal::None) return bin;
 
@@ -309,7 +311,8 @@ TrashResult move_to_trash(const TrashCheck& asked) {
     Ref<Guard> guard;
     guard.p = new Guard(asked.path);
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation.p));
-    // Без окон Windows и без запроса прав администратора. NO_CONNECTED_ELEMENTS:
+    // Без запроса прав администратора. WANTNUKEWARNING: если файл вопреки проверкам не
+    // помещается, Windows спросит сама, а без этого флага стёрла бы его молча. NO_CONNECTED_ELEMENTS:
     // вместе со страницей .html не уходит её папка с картинками.
     if (SUCCEEDED(hr))
         hr = operation->SetOperationFlags(FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
