@@ -332,6 +332,8 @@ TrashResult move_to_trash(const TrashCheck& asked) {
     return {State::Lost, TrashRefusal::Failed};
 }
 
+std::vector<std::u16string> system_folders() { return protected_places().folders; }
+
 bool show_in_explorer(const std::u16string& path) {
     const Com com;
     // Такое имя Проводник понял бы неправильно, тогда открываем папку без выделения.

@@ -3,7 +3,9 @@
 #include "check.hpp"
 #include "fake_disk.hpp"
 
+#include <diskcity/duplicates.hpp>
 #include <diskcity/windows_fs.hpp>
+#include <diskcity/windows_trash.hpp>
 
 #include <windows.h>
 #include <winioctl.h>
@@ -95,10 +97,56 @@ static void cloud(const fs::path& root) {
         const DWORD a = GetFileAttributesW((root / L"фильм.mp4").c_str());
         check(a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS),
               "file is still only in the cloud after the scan");
+        check(!make_windows_file_reader()->open((root / L"фильм.mp4").u16string()), "a cloud file is never opened for reading");
+        const DWORD later = GetFileAttributesW((root / L"фильм.mp4").c_str());
+        check(later != INVALID_FILE_ATTRIBUTES && (later & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS),
+              "and it is still only in the cloud");
     }
     CfUnregisterSyncRoot(root.c_str());
 }
 #endif
+
+// Чтение содержимого для поиска одинаковых файлов.
+static void contents(const fs::path& base, const fs::path& root, const fs::path& deep) {
+    const auto reader = make_windows_file_reader();
+    const auto first = [&](const std::u16string& path) {
+        const auto f = reader->open(path);
+        std::byte b{};
+        return f && f->read(0, {&b, 1}) ? int(b) : -1;
+    };
+    check(first((root / L"Папка" / L"файл 🎬.mkv").u16string()) == 'x', "contents of a file are read");
+    check(first(deep.u16string().substr(4) + u"\\глубоко.zip") == 'x', "also below 260 characters");
+    check(first(root.u16string() + u"\\точка.") == 'x', "also with a trailing dot");
+    check(first((root / L"symlink file").u16string()) == -1, "a link is not read");
+    check(first((root / L"Папка").u16string()) == -1, "a folder is not a file");
+
+    // Windows умеет незаметно сжимать программы. Прочитать надо настоящее содержимое.
+    const fs::path folder = base / L"dupes";
+    fs::create_directory(folder);
+    for (const wchar_t* name : {L"a.exe", L"b.exe", L"c.exe"}) {
+        std::string text;
+        for (int i = 0; i < 300000; ++i) text += std::to_string(i % 97);
+        if (*name == L'c') text[text.size() / 2] = '!'; // отличается одним знаком в середине
+        std::ofstream(folder / name, std::ios::binary) << text;
+    }
+    fs::create_hard_link(folder / L"a.exe", folder / L"link.exe");
+    for (const bool packed : {false, true}) {
+        if (packed) {
+            const int code = shell(L"compact /c /exe:lzx \"" + (folder / L"*.exe").wstring() + L"\"");
+            const DWORD low = GetCompressedFileSizeW((folder / L"b.exe").c_str(), nullptr);
+            std::printf("compact %d, takes %lu\n", code, (unsigned long)low);
+        }
+        Scan scan(folder.u16string(), make_windows_reader());
+        check(wait_for(scan) == ScanState::Done, "folder with copies is scanned");
+        const auto tree = scan.take_tree();
+        const auto candidates = duplicate_candidates(*tree, 0, {}, 1000);
+        DuplicateProgress progress;
+        const Duplicates d = find_duplicates(candidates, *reader, progress);
+        check(d.finished && d.unread == 0 && d.groups.size() == 1 && d.groups[0].copies.size() == 2,
+              packed ? "copies are found among files compressed by Windows" : "copies are found, a hard link is not a copy");
+    }
+    check(!system_folders().empty(), "system folders are known");
+}
 
 int main() {
     const fs::path base = fs::temp_directory_path() /
@@ -179,6 +227,7 @@ int main() {
         check(wait_for(none) == ScanState::Failed && none.root_status() == ListStatus::NotFound,
               "missing folder is reported");
     }
+    contents(base, root, deep);
 #if defined(_MSC_VER)
     cloud(base / L"cloud");
 #endif

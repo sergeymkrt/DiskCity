@@ -1,6 +1,7 @@
 // Всё, что зависит от системы.
 #pragma once
 
+#include <diskcity/duplicates.hpp>
 #include <diskcity/scanner.hpp>
 #include <diskcity/trash.hpp>
 #include <diskcity/update.hpp>
@@ -41,6 +42,8 @@ std::string no_folder_dialog();
 std::u16string normalize_path(const std::u16string& typed);
 std::uint64_t used_bytes(const std::u16string& root);
 std::shared_ptr<DirectoryReader> disk_reader();
+std::shared_ptr<FileReader> file_reader();    // содержимое, для поиска одинаковых файлов
+std::vector<std::u16string> system_folders(); // здесь лишнего не ищем; из фонового потока
 
 // Тоже только из фонового потока.
 bool can_trash();                        // умеет ли программа удалять в корзину на этой системе

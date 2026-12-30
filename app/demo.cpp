@@ -1,7 +1,10 @@
 #include "demo.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <random>
+#include <unordered_map>
 
 namespace diskcity {
 
@@ -60,6 +63,44 @@ Tree make_demo_tree(std::size_t files, std::int64_t now) {
     }
     tree.finish();
     return tree;
+}
+
+namespace {
+
+class DemoFile final : public OpenFile {
+public:
+    DemoFile(std::uint64_t length, std::uint64_t id) {
+        info_.length = length;
+        std::memcpy(info_.id.data(), &id, sizeof id);
+    }
+    bool info(FileInfo& out) const override { return out = info_, true; }
+    bool read(std::uint64_t from, std::span<std::byte> out) override {
+        std::fill(out.begin(), out.end(), std::byte{0});
+        return from + out.size() <= info_.length;
+    }
+
+private:
+    FileInfo info_;
+};
+
+class DemoReader final : public FileReader {
+public:
+    explicit DemoReader(std::span<const Candidate> files) {
+        for (const Candidate& f : files) files_[f.path] = {f.size, f.node};
+    }
+    std::unique_ptr<OpenFile> open(const std::u16string& path) override {
+        const auto it = files_.find(path);
+        return it == files_.end() ? nullptr : std::make_unique<DemoFile>(it->second.first, it->second.second);
+    }
+
+private:
+    std::unordered_map<std::u16string, std::pair<std::uint64_t, NodeId>> files_;
+};
+
+} // namespace
+
+std::shared_ptr<FileReader> make_demo_reader(std::span<const Candidate> files) {
+    return std::make_shared<DemoReader>(files);
 }
 
 } // namespace diskcity

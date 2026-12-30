@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -115,6 +116,50 @@ private:
     }
 };
 
+class LinuxFile final : public OpenFile {
+public:
+    explicit LinuxFile(int fd) { fd_.value = fd; }
+    bool info(FileInfo& out) const override {
+        struct stat s{};
+        if (::fstat(fd_.value, &s) != 0 || !S_ISREG(s.st_mode)) return false;
+        out.length = std::uint64_t(s.st_size);
+        out.written = std::uint64_t(s.st_mtim.tv_sec) * 1000000000u + std::uint64_t(s.st_mtim.tv_nsec);
+        out.volume = s.st_dev;
+        out.id = {};
+        std::memcpy(out.id.data(), &s.st_ino, sizeof s.st_ino);
+        return true;
+    }
+    bool read(std::uint64_t from, std::span<std::byte> out) override {
+        while (!out.empty()) {
+            const ssize_t got = ::pread(fd_.value, out.data(), out.size(), off_t(from));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) return false;
+            from += std::uint64_t(got);
+            out = out.subspan(std::size_t(got));
+        }
+        return true;
+    }
+
+private:
+    Fd fd_;
+};
+
+class LinuxFileReader final : public FileReader {
+public:
+    std::unique_ptr<OpenFile> open(const std::u16string& path) override {
+        const std::string name = to_native(path);
+        constexpr int kFlags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+        // O_NOATIME: дату последнего чтения не трогаем. Для чужих файлов он запрещён.
+        int fd = ::open(name.c_str(), kFlags | O_NOATIME);
+        if (fd < 0 && errno == EPERM) fd = ::open(name.c_str(), kFlags);
+        if (fd < 0) return nullptr;
+        auto file = std::make_unique<LinuxFile>(fd);
+        FileInfo info;
+        if (!file->info(info)) return nullptr;
+        return file;
+    }
+};
+
 // В mountinfo пробел и похожие знаки записаны как \040.
 std::string unescaped(std::string_view s) {
     std::string out;
@@ -201,6 +246,7 @@ std::u16string normalize_linux_root(std::u16string_view input) {
 }
 
 std::shared_ptr<DirectoryReader> make_linux_reader() { return std::make_shared<LinuxReader>(); }
+std::shared_ptr<FileReader> make_linux_file_reader() { return std::make_shared<LinuxFileReader>(); }
 
 std::uint64_t used_bytes_of_mount(const std::u16string& root) {
     const std::string path = to_native(root);

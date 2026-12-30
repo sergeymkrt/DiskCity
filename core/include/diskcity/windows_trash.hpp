@@ -12,6 +12,9 @@ TrashCheck check_trash(const std::u16string& path);
 // проверяет всё заново, а потом убеждается, что файл действительно в корзине.
 TrashResult move_to_trash(const TrashCheck& check);
 
+// Windows, Program Files, ProgramData: там удаление заблокировано.
+std::vector<std::u16string> system_folders();
+
 // Открывает Проводник и выделяет в нём файл или папку.
 bool show_in_explorer(const std::u16string& path);
 bool open_recycle_bin();

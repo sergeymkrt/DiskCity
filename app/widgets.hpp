@@ -120,6 +120,15 @@ inline bamboo::Element button(const std::string& name, Look look, std::function<
     return box;
 }
 
+// Переключатель: один из нескольких рядом стоящих.
+inline bamboo::Element chip(const std::string& name, bool on, std::function<void()> action) {
+    bamboo::Element box = bamboo::div();
+    box.flex().items_center().px(9).py(5).rounded(8).cursor(bamboo::Cursor::Hand).on_click(std::move(action));
+    box.bg(on ? bamboo::rgb(0x9FE8FF) : bamboo::rgba(0x9FE8FF, 24));
+    box.child(label(name, 13, on ? 0x0B0E1A : kText));
+    return box;
+}
+
 // Слой на всё окно, который ставит карточку по центру.
 inline bamboo::Element centered(bamboo::Element&& content) {
     bamboo::Element layer = bamboo::div();
