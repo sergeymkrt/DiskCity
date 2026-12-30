@@ -56,6 +56,7 @@ Filename: "{app}\DiskCity.exe"; Parameters: "--updated"; Flags: nowait; Check: R
 Type: files; Name: "{localappdata}\DiskCity\settings.txt"
 Type: files; Name: "{localappdata}\DiskCity\log.txt"
 Type: filesandordirs; Name: "{localappdata}\DiskCity\update"
+Type: filesandordirs; Name: "{localappdata}\DiskCity\scans"
 Type: dirifempty; Name: "{localappdata}\DiskCity"
 
 [Code]
@@ -96,4 +97,14 @@ begin
   while Result and CheckForMutexes(RunningMutex) do
     Result := (not UninstallSilent) and
       (MsgBox('DiskCity сейчас открыт. Закройте его и нажмите «Повтор».', mbError, MB_RETRYCANCEL) = IDRETRY);
+end;
+
+// Пункт меню Проводника добавляет сама программа (set_explorer_menu), убираем его здесь.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then begin
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Directory\shell\DiskCity');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Drive\shell\DiskCity');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Directory\Background\shell\DiskCity');
+  end;
 end;

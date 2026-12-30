@@ -8,6 +8,7 @@
 #include <diskcity/update.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -56,6 +57,11 @@ std::shared_ptr<Mover> bin_mover();      // пусто, если удалять 
 bool show_in_folder(const std::u16string& path); // открыть папку и выделить в ней файл
 const char* show_in_folder_label();     // подпись кнопки
 bool open_trash();
+
+std::filesystem::path scans_folder();    // размеры папок с прошлых сканирований
+// Пункт «Сканировать в DiskCity» в меню Проводника. Только у установленной программы:
+// копию без установки могут перенести или удалить. Из фонового потока.
+bool set_explorer_menu(bool on);
 
 // ---- Обновление ----
 // Обновляет себя только копия, которую поставил установщик Windows. Портативная

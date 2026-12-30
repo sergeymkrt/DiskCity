@@ -65,6 +65,29 @@ Tree make_demo_tree(std::size_t files, std::int64_t now) {
     return tree;
 }
 
+Snapshot make_demo_snapshot(const Tree& tree, std::int64_t time) {
+    Snapshot s = take_snapshot(tree, time);
+    std::mt19937_64 rng{std::uint64_t(time / 86400) % 7};
+    const auto change = [&](std::uint32_t i, std::uint64_t size) {
+        const std::uint64_t was = s.folders[i].size;
+        for (std::uint32_t k = i;; k = s.folders[k].parent) {
+            s.folders[k].size += size - was; // беззнаковое вычитание здесь безопасно: сумма не меньше части
+            if (k == 0) break;
+        }
+    };
+    std::vector<std::uint32_t> large; // изменения должны быть заметны
+    for (std::uint32_t i = 1; i < s.folders.size(); ++i)
+        if (s.folders[i].child_count == 0) large.push_back(i);
+    std::sort(large.begin(), large.end(), [&](std::uint32_t a, std::uint32_t b) { return s.folders[a].size > s.folders[b].size; });
+    std::shuffle(large.begin(), large.begin() + std::ptrdiff_t(std::min<std::size_t>(large.size(), 60)), rng);
+    for (std::size_t i = 0; i < std::min<std::size_t>(large.size(), 12); ++i) {
+        const std::uint32_t f = large[i];
+        if (i == 3) s.folders[f].name = u"Старая игра"; // той папки больше нет, а эта новая
+        else change(f, s.folders[f].size * (2 + rng() % 14) / 10 + kSavedFrom);
+    }
+    return s;
+}
+
 namespace {
 
 class DemoFile final : public OpenFile {

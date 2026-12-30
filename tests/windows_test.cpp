@@ -236,6 +236,8 @@ int main() {
           "typed paths are cleaned up");
     check(normalize_root(u"\\\\?\\D:\\x") == u"D:\\x" && normalize_root(u"\\\\srv\\share\\a") == u"\\\\srv\\share\\a",
           "long and network paths");
+    check(normalize_root(u"C:\\\\.") == u"C:\\" && normalize_root(u"D:\\a b\\.") == u"D:\\a b" &&
+              normalize_root(u"\\\\srv\\share\\a\\.") == u"\\\\srv\\share\\a", "paths from the menu of Explorer");
     check(normalize_root(u"").empty() && normalize_root(u"Windows").empty() &&
           normalize_root(u"C:x").empty() && normalize_root(u"\\\\.\\C:").empty(), "not a path");
     check(used_bytes_of_drive(u"C:\\") > 0 && used_bytes_of_drive(u"C:\\Windows") == 0, "used space");

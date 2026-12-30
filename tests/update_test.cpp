@@ -21,8 +21,8 @@ int main() {
     check(!parse_update("version=0.0.45\nsha256=" + hash), "size is required");
     check(!parse_update("version=0.0.45\nsize=99999999999\nsha256=" + hash), "too big");
 
-    check(parse_settings("").auto_update, "updates are on by default");
-    const Settings s = parse_settings(format_settings({false, "0.0.45"}));
-    check(!s.auto_update && s.tried == "0.0.45", "settings survive a round trip");
+    check(parse_settings("").auto_update && parse_settings("auto_update=0\n").explorer_menu, "updates are on by default");
+    const Settings s = parse_settings(format_settings({false, false, "0.0.45"}));
+    check(!s.auto_update && !s.explorer_menu && s.tried == "0.0.45", "settings survive a round trip");
     return failures ? 1 : 0;
 }

@@ -13,7 +13,7 @@
 
 namespace diskcity::widgets {
 
-inline constexpr std::uint32_t kBright = 0xF1F4FF, kText = 0xCFD8F6, kDim = 0x94A2CC, kWarn = 0xFFC061;
+inline constexpr std::uint32_t kBright = 0xF1F4FF, kText = 0xCFD8F6, kDim = 0x94A2CC, kWarn = 0xFFC061, kGood = 0x8FF0B8;
 // Голографические цвета рамок, кнопок и полос; тёмный для букв поверх них.
 inline constexpr std::uint32_t kCyan = 0x8FE9FF, kViolet = 0xC3A6FF, kPink = 0xFF9ADE, kInk = 0x0C0F22;
 inline constexpr std::uint32_t kGlass = 0x0B0E24;
@@ -230,6 +230,20 @@ inline bamboo::Element meter(float width, float height, float share, bamboo::Col
 }
 inline bamboo::Element meter(float width, float share) {
     return meter(width, 6, share, bamboo::rgb(kCyan), bamboo::rgb(kPink));
+}
+
+// Строка настроек с переключателем.
+inline bamboo::Element switch_row(const std::string& name, bool on, float width, std::function<void()> action) {
+    bamboo::Element row = strip(12), slider = bamboo::div(), knob = bamboo::div(), gap = bamboo::div();
+    slider.flex().items_center().w(bamboo::px(42)).h(bamboo::px(24)).px(3).rounded(12);
+    if (on) slider.justify_end().bg_gradient(bamboo::rgb(kCyan), bamboo::rgb(kViolet), 20);
+    else slider.bg(bamboo::rgba(0xA9B8FF, 60));
+    slider.child(knob.w(bamboo::px(18)).h(bamboo::px(18)).rounded(9).bg(bamboo::rgb(on ? kInk : kText)));
+    row.w(bamboo::px(width)).px(14).py(12).rounded(13).bg(bamboo::rgba(0xA9B8FF, 18)).border(1, bamboo::rgba(0xA9B8FF, 30));
+    on_hover(row, [](bamboo::Style& s) { s.bg = bamboo::rgba(0xA9B8FF, 40); });
+    row.child(strong(name, 14, kBright)).child(gap.grow(1)).child(slider);
+    row.cursor(bamboo::Cursor::Hand).on_click(std::move(action));
+    return row;
 }
 
 // Клавиша в подсказке.

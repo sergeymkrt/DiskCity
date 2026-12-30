@@ -219,6 +219,38 @@ bool installed() {
     return yes;
 }
 
+fs::path scans_folder() { return data_folder() / L"scans"; }
+
+// Всё в разделе текущего пользователя, поэтому без прав администратора. Те же
+// ключи убирает установщик при удалении программы.
+bool set_explorer_menu(bool on) {
+    if (!installed()) return false;
+    wchar_t exe[1024];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
+    if (n == 0 || n >= std::size(exe)) return false;
+    const std::wstring program(exe, n);
+    bool ok = true;
+    // Папка, диск и пустое место внутри открытой папки.
+    for (const wchar_t* place : {L"Directory", L"Drive", L"Directory\\Background"}) {
+        const std::wstring key = std::wstring(L"Software\\Classes\\") + place + L"\\shell\\DiskCity";
+        if (!on) {
+            const LSTATUS s = RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
+            ok &= s == ERROR_SUCCESS || s == ERROR_FILE_NOT_FOUND;
+            continue;
+        }
+        const auto set = [&](const std::wstring& where, const wchar_t* name, const std::wstring& value) {
+            ok &= RegSetKeyValueW(HKEY_CURRENT_USER, where.c_str(), name, REG_SZ, value.c_str(),
+                                  DWORD((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        };
+        set(key, nullptr, L"Сканировать в DiskCity");
+        set(key, L"Icon", L"\"" + program + L"\",0");
+        // Точка в конце нужна дискам: в "C:\" черта съела бы закрывающую кавычку.
+        set(key + L"\\command", nullptr, L"\"" + program + L"\" \"%V\\.\"");
+    }
+    std::fprintf(stderr, "explorer menu: %s %s\n", on ? "on" : "off", ok ? "ok" : "failed");
+    return ok;
+}
+
 bool being_updated() {
     if (!installed() || !mutex_exists(kUpdatingMutex)) return false;
     std::ofstream(data_folder() / L"update" / kReopenFile) << "1";
