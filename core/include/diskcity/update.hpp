@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace diskcity {
 
@@ -26,6 +27,7 @@ struct Settings {
     bool auto_update = true;
     bool explorer_menu = true; // «Сканировать в DiskCity» в меню Проводника
     std::string tried; // версия, которую уже пробовали поставить: не повторяем без спроса
+    std::vector<std::string> skip; // папки, которые не сканировать, UTF-8
 };
 Settings parse_settings(std::string_view text);
 std::string format_settings(const Settings& s);

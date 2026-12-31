@@ -31,7 +31,7 @@ enable_testing()
 find_package(Threads REQUIRED)
 add_library(diskcity_core STATIC core/src/tree.cpp core/src/file_type.cpp
             core/src/scanner.cpp core/src/layout.cpp core/src/text.cpp
-            core/src/search.cpp core/src/overview.cpp core/src/folders.cpp core/src/history.cpp core/src/duplicates.cpp core/src/sweep.cpp core/src/trash.cpp core/src/update.cpp)
+            core/src/search.cpp core/src/overview.cpp core/src/folders.cpp core/src/history.cpp core/src/csv.cpp core/src/duplicates.cpp core/src/sweep.cpp core/src/trash.cpp core/src/update.cpp)
 target_include_directories(diskcity_core PUBLIC core/include)
 target_link_libraries(diskcity_core PUBLIC Threads::Threads)
 if(WIN32)
@@ -47,7 +47,7 @@ target_include_directories(diskcity_view PUBLIC scene/include)
 target_link_libraries(diskcity_view PUBLIC diskcity_core)
 set_target_properties(diskcity_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-foreach(name scanner layout camera city search overview folders history duplicates sweep trash update)
+foreach(name scanner layout camera city search overview folders history rescan duplicates sweep trash update)
     add_executable(${name}_test tests/${name}_test.cpp)
     target_link_libraries(${name}_test PRIVATE diskcity_view)
     add_test(NAME ${name} COMMAND ${name}_test)

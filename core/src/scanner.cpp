@@ -15,7 +15,8 @@ struct Scan::Shared {
     std::atomic<bool> stop{false};
     std::atomic<ScanState> state{ScanState::Running};
     std::atomic<std::uint64_t> files{0}, folders{0}, bytes{0}, denied{0}, failed{0}, links{0},
-        cloud_files{0}, cloud_folders{0};
+        cloud_files{0}, cloud_folders{0}, skipped{0};
+    std::vector<std::u16string> skip;
 
     mutable std::mutex mutex; // всё, что ниже
     std::condition_variable wake;
@@ -84,6 +85,13 @@ struct Scan::Shared {
             queue.pop_back();
             ++active;
             const std::u16string path = tree.path(id);
+            if (id != tree.root() && std::any_of(skip.begin(), skip.end(), [&](const auto& s) { return same_path(s, path); })) {
+                tree.mark_skipped(id);
+                ++skipped;
+                --active;
+                wake.notify_all(); // эта папка могла быть последней
+                continue;
+            }
             current = path;
             lock.unlock();
 
@@ -118,9 +126,11 @@ struct Scan::Shared {
     }
 };
 
-Scan::Scan(std::u16string root, std::shared_ptr<DirectoryReader> reader, unsigned threads)
+Scan::Scan(std::u16string root, std::shared_ptr<DirectoryReader> reader, unsigned threads,
+           std::vector<std::u16string> skip)
     : shared_(std::make_shared<Shared>()) {
     shared_->reader = std::move(reader);
+    shared_->skip = std::move(skip);
     shared_->tree = Tree(root);
     shared_->queue.push_back(0);
     if (threads == 0) threads = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
@@ -164,6 +174,7 @@ ScanProgress Scan::progress() const {
     p.links = s.links;
     p.cloud_files = s.cloud_files;
     p.cloud_folders = s.cloud_folders;
+    p.skipped = s.skipped;
     // Окно не должно ждать, пока поток дописывает большую папку.
     if (std::unique_lock lock(s.mutex, std::try_to_lock); lock) p.current = s.current;
     return p;

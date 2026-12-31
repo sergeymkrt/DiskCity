@@ -36,6 +36,55 @@ static std::uint32_t brute_hit(const std::vector<Box>& boxes, std::size_t count,
     return found;
 }
 
+// Раскраска по возрасту и по росту.
+void paints() {
+    constexpr std::int64_t kNow = 1800000000, kDay = 86400;
+    constexpr std::uint64_t kMB = 1 << 20;
+    Tree t(u"C:\\");
+    const Entry top[] = {{.name = u"Выросла", .directory = true}, {.name = u"Новая", .directory = true},
+                         {.name = u"Прежняя", .directory = true}, {.name = u"root.bin", .size = 90 * kMB, .mtime = kNow}};
+    const NodeId a = t.add_children(0, top);
+    const Entry grew[] = {{.name = u"old", .size = 100 * kMB, .mtime = kNow - 2000 * kDay}, {.name = u"new", .size = 200 * kMB, .mtime = kNow - kDay},
+                          {.name = u"внутри", .directory = true}};
+    const NodeId g = t.add_children(a, grew);
+    const Entry inner[] = {{.name = u"x", .size = 150 * kMB, .mtime = kNow - 100 * kDay}};
+    const NodeId x = t.add_children(g + 2, inner);
+    const Entry fresh[] = {{.name = u"папка", .directory = true}, {.name = u"y", .size = 70 * kMB}};
+    const NodeId f = t.add_children(a + 1, fresh);
+    const Entry deep[] = {{.name = u"z", .size = 80 * kMB, .mtime = kNow - 500 * kDay}};
+    const NodeId z = t.add_children(f, deep);
+    const Entry same[] = {{.name = u"s", .size = 60 * kMB, .mtime = kNow}};
+    const NodeId s = t.add_children(a + 2, same);
+    t.finish();
+    CityModel m = make_city_model(build_city(t, 0), kNow);
+    const auto rgb = [&](NodeId n) {
+        const std::uint32_t c = m.boxes[m.locate(t, n).box].color;
+        return (c & 255) << 16 | (c >> 8 & 255) << 8 | (c >> 16 & 255);
+    };
+    const auto glow = [&](NodeId n) { return m.boxes[m.locate(t, n).box].color >> 24; };
+    const auto typed = m.boxes;
+
+    apply_paint(m, paint_by_age(m, kNow));
+    check(rgb(g + 1) == kAgeColors[0] && rgb(x) == kAgeColors[1] && rgb(z) == kAgeColors[2] && rgb(g) == kAgeColors[3], "four ages");
+    check(rgb(f + 1) == kPlainColor && glow(g) > glow(g + 1), "no date is grey, the oldest stand out");
+    bool still = true;
+    for (std::size_t i = 0; i < typed.size(); ++i) still &= typed[i].height == m.boxes[i].height && typed[i].look == m.boxes[i].look;
+    check(still, "paint moves nothing");
+
+    Growth now;
+    now.since = kNow - 10 * kDay;
+    now.grew = {{a, {}, 200, false}, {a + 1, {}, 150, true}};
+    now.shrank = {{0, u"исчезла", -5, false}};
+    apply_paint(m, paint_by_growth(m, t, now));
+    check(rgb(g) == kGrewColor && rgb(g + 1) == kGrewColor && glow(g + 1) > glow(g), "files of the grown folder, recent ones brighter");
+    check(rgb(x) == kPlainColor && rgb(s) == kPlainColor && rgb(a + 3) == kPlainColor, "the rest stays grey");
+    check(rgb(z) == kNewColor && rgb(f + 1) == kNewColor, "new folder as a whole");
+    apply_paint(m, paint_by_type(m, kNow));
+    bool back = true;
+    for (std::size_t i = 0; i < typed.size(); ++i) back &= typed[i].color == m.boxes[i].color;
+    check(back, "back to the types");
+}
+
 int main() {
     constexpr std::int64_t kNow = 1800000000;
     const Tree tree = make_demo_tree(600000, kNow);
@@ -227,6 +276,8 @@ int main() {
     away.distance = 1150;
     for (int i = 0; i < 20; ++i) select_visible(m.clusters, away, 1280, 800, visible);
     std::printf("отбор для кадра: %.2f мс, коробок %zu\n", ms_since(t2) / 20, visible.size());
+
+    paints();
 
     const CityModel none = make_city_model(City{}, kNow);
     check(none.boxes.empty() && none.clusters.empty(), "empty folder is an empty city");

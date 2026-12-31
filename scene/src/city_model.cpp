@@ -114,8 +114,7 @@ CityModel make_city_model(City source, std::int64_t now) {
     m.district_box.resize(n);
     std::vector<std::uint32_t> above; // по номеру кластера: в каком он кластере
     above.reserve(n);
-    struct Sum { double volume = 0; Rgb color; double fresh = 0; };
-    std::vector<Sum> sums(n);
+    std::vector<double> volumes(n); // по номеру кластера
 
     struct Step { std::uint32_t district, above; };
     std::vector<Step> stack{{0, 0}};
@@ -154,21 +153,13 @@ CityModel make_city_model(City source, std::int64_t now) {
         for (std::uint32_t k = 0; k < houses[step.district].count; ++k) {
             const std::uint32_t index = houses[step.district].first + k;
             const Building& b = buildings[index];
-            const float fresh = freshness(b.mtime, now);
-            const Rgb color = building_color(b, fresh);
             m.building_box[index] = std::uint32_t(m.boxes.size());
             m.owner_.push_back(index);
-            m.boxes.push_back({b.x, b.z, b.width, b.depth, b.height, floor, pack(color, fresh),
+            m.boxes.push_back({b.x, b.z, b.width, b.depth, b.height, floor, 0,
                                pattern(b.node, b.group)});
             c.top = std::max(c.top, floor + b.height);
             c.detail = std::max({c.detail, b.width, b.depth, b.height});
-            const double volume = double(b.width) * b.depth * b.height;
-            Sum& s = sums[id];
-            s.volume += volume;
-            s.color.r += float(color.r * volume);
-            s.color.g += float(color.g * volume);
-            s.color.b += float(color.b * volume);
-            s.fresh += fresh * volume;
+            volumes[id] += double(b.width) * b.depth * b.height;
         }
         m.clusters.push_back(c);
         above.push_back(step.above);
@@ -185,12 +176,7 @@ CityModel make_city_model(City source, std::int64_t now) {
         p.next = std::max(p.next, c.next);
         p.top = std::max(p.top, c.top);
         p.detail = std::max(p.detail, c.detail);
-        Sum& s = sums[above[i]];
-        s.volume += sums[i].volume;
-        s.color.r += sums[i].color.r;
-        s.color.g += sums[i].color.g;
-        s.color.b += sums[i].color.b;
-        s.fresh += sums[i].fresh;
+        volumes[above[i]] += volumes[i];
     }
 
     m.spots_.reserve(n + buildings.size());
@@ -204,8 +190,7 @@ CityModel make_city_model(City source, std::int64_t now) {
     m.pick = PickIndex(m.boxes); // дальние блоки в поиске не участвуют
     for (std::uint32_t i = 0; i < n; ++i) {
         Cluster& c = m.clusters[i];
-        const Sum& s = sums[i];
-        if (s.volume <= 0) continue;
+        if (volumes[i] <= 0) continue;
         const Box& slab = m.boxes[c.first_box];
         Box b;
         b.x = slab.x;
@@ -213,14 +198,98 @@ CityModel make_city_model(City source, std::int64_t now) {
         b.width = slab.width * 0.94f;
         b.depth = slab.depth * 0.94f;
         b.base = slab.base;
-        b.height = slab.height + float(s.volume / (double(b.width) * b.depth));
-        const float k = float(1 / s.volume);
-        b.color = pack({s.color.r * k, s.color.g * k, s.color.b * k}, float(s.fresh / s.volume));
+        b.height = slab.height + float(volumes[i] / (double(b.width) * b.depth));
         b.look = pattern(m.city.districts[m.district_of(c.first_box)].node, false);
         c.merged = std::uint32_t(m.boxes.size());
         m.boxes.push_back(b);
     }
+    apply_paint(m, paint_by_type(m, now));
     return m;
+}
+
+void apply_paint(CityModel& m, const std::vector<Paint>& buildings) {
+    // Дальний район одного цвета: средний по объёму зданий внутри.
+    struct Sum { double volume = 0, r = 0, g = 0, b = 0, glow = 0; };
+    std::vector<Sum> sums(m.city.districts.size());
+    for (std::size_t i = 0; i < m.city.buildings.size(); ++i) {
+        const Building& b = m.city.buildings[i];
+        const Paint& p = buildings[i];
+        const Rgb c = from_hex(p.color);
+        m.boxes[m.building_box[i]].color = pack(c, p.glow);
+        const double volume = double(b.width) * b.depth * b.height;
+        Sum& s = sums[b.district];
+        s.volume += volume;
+        s.r += c.r * volume, s.g += c.g * volume, s.b += c.b * volume;
+        s.glow += p.glow * volume;
+    }
+    for (std::size_t i = sums.size(); i-- > 1;) {
+        Sum& up = sums[m.city.districts[i].parent];
+        const Sum& s = sums[i];
+        up.volume += s.volume, up.r += s.r, up.g += s.g, up.b += s.b, up.glow += s.glow;
+    }
+    for (const Cluster& c : m.clusters) {
+        if (c.merged == kNoBox) continue;
+        const Sum& s = sums[m.district_of(c.first_box)];
+        const double k = s.volume > 0 ? 1 / s.volume : 0;
+        m.boxes[c.merged].color = pack({float(s.r * k), float(s.g * k), float(s.b * k)}, float(s.glow * k));
+    }
+}
+
+std::vector<Paint> paint_by_type(const CityModel& m, std::int64_t now) {
+    std::vector<Paint> out;
+    out.reserve(m.city.buildings.size());
+    for (const Building& b : m.city.buildings) {
+        const float fresh = freshness(b.mtime, now);
+        const Rgb c = building_color(b, fresh);
+        const auto byte = [](float v) { return std::uint32_t(std::clamp(v, 0.0f, 255.0f) + 0.5f); };
+        out.push_back({byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b), fresh});
+    }
+    return out;
+}
+
+int age_group(std::int64_t mtime, std::int64_t now) {
+    if (mtime <= 0) return -1;
+    const std::int64_t days = (now - mtime) / 86400;
+    return days < 30 ? 0 : days < 365 ? 1 : days < 3 * 365 ? 2 : 3;
+}
+
+std::vector<Paint> paint_by_age(const CityModel& m, std::int64_t now) {
+    std::vector<Paint> out;
+    out.reserve(m.city.buildings.size());
+    for (const Building& b : m.city.buildings) {
+        const int group = age_group(b.mtime, now);
+        out.push_back(group < 0 ? Paint{kPlainColor, 0.1f} : Paint{kAgeColors[std::size_t(group)], group == 3 ? 0.75f : 0.45f});
+    }
+    return out;
+}
+
+std::vector<Paint> paint_by_growth(const CityModel& m, const Tree& tree, const Growth& growth) {
+    std::vector<Paint> out(m.city.buildings.size(), {kPlainColor, 0.18f});
+    if (m.city.districts.empty()) return out;
+    // Что покрасить: район целиком или только здания прямо в нём.
+    struct Wish { std::uint32_t color = 0; bool inside = false; };
+    std::vector<Wish> wishes(m.city.districts.size());
+    const auto mark = [&](const Change& c, std::uint32_t color) {
+        if (!c.gone.empty() || tree[c.node].removed) return;
+        const auto place = m.locate(tree, c.node);
+        if (const auto d = m.district_of(place.box); d != CityModel::kNone) {
+            // Папка сама район. В более крупном районе она потерялась бы: не красим чужое.
+            if (place.own) wishes[d] = {color, c.fresh};
+        } else if (const auto b = m.building_of(place.box); b != CityModel::kNone) {
+            out[b] = {color, 0.7f};
+        }
+    };
+    for (const Change& c : growth.shrank) mark(c, kShrankColor);
+    for (const Change& c : growth.grew) mark(c, c.fresh ? kNewColor : kGrewColor);
+    for (std::size_t i = 1; i < wishes.size(); ++i) // новая папка новая вся
+        if (const Wish& up = wishes[m.city.districts[i].parent]; up.inside && !wishes[i].color) wishes[i] = up;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const Building& b = m.city.buildings[i];
+        const Wish& w = wishes[b.district];
+        // Файлы новее прошлого сканирования скорее всего и есть причина.
+        if (w.color) out[i] = {w.color, w.inside || b.mtime >= growth.since ? 0.8f : 0.3f};
+    }
+    return out;
 }
 
 namespace {

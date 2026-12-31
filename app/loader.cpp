@@ -66,6 +66,20 @@ std::u16string living_twin(const std::vector<Twin>& twins) {
     return {};
 }
 
+namespace {
+
+std::string reason(ListStatus s) {
+    switch (s) {
+    case ListStatus::Denied: return "Нет доступа к этой папке.";
+    case ListStatus::NotFound: return "Такой папки нет.";
+    case ListStatus::Link: return "Это ссылка на другую папку. Выберите саму папку.";
+    case ListStatus::CloudOnly: return "Эта папка есть только в облаке.";
+    default: return "Папка не читается.";
+    }
+}
+
+} // namespace
+
 struct Loader::Shared {
     std::atomic<bool> cancel{false};
     std::atomic<std::uint64_t> used{0};
@@ -81,12 +95,73 @@ struct Loader::Shared {
         error = std::move(why);
     }
 
-    void build(Tree tree, const ScanProgress& p, bool demo = false) {
-        {
-            const std::lock_guard lock(mutex);
-            state = State::Building;
-            progress = p;
+    // Пусто, если не вышло: причина уже записана.
+    std::optional<Tree> scan(const std::u16string& root, const std::vector<std::u16string>& skip, ScanProgress& p) {
+        Scan scan(root, platform::disk_reader(), 0, skip);
+        while (scan.state() == ScanState::Running) {
+            if (cancel) {
+                scan.cancel();
+                return finish(State::Cancelled), std::nullopt;
+            }
+            {
+                ScanProgress now = scan.progress();
+                const std::lock_guard lock(mutex);
+                progress = std::move(now);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
         }
+        if (scan.state() == ScanState::Failed) return finish(State::Failed, reason(scan.root_status())), std::nullopt;
+        if (scan.state() != ScanState::Done || cancel) return finish(State::Cancelled), std::nullopt;
+        p = scan.progress();
+        return scan.take_tree();
+    }
+
+    void start_building(const ScanProgress& p) {
+        const std::lock_guard lock(mutex);
+        state = State::Building;
+        progress = p;
+    }
+
+    void show(std::unique_ptr<LoadedCity> ready) {
+        if (ready->town.model.city.buildings.empty())
+            return finish(State::Failed, "Здесь нет файлов, которые занимают место.");
+        const std::lock_guard lock(mutex);
+        city = std::move(ready);
+        state = cancel ? State::Cancelled : State::Ready;
+    }
+
+    // Снимок для «Роста» не сохраняется: диск в нём был бы снят в разное время.
+    void refresh(const Disk& old, NodeId folder, const Tree& part, const std::u16string& shown) {
+        auto ready = std::make_unique<LoadedCity>();
+        ready->disk = std::make_shared<Disk>();
+        Disk& disk = *ready->disk;
+        {
+            const std::shared_lock lock(old.guard);
+            start_building(old.scan);
+            const LeftOut was = left_out(old.tree, folder), now = left_out(part, part.root());
+            disk.tree = with_folder(old.tree, folder, part);
+            disk.scan = old.scan;
+            const std::uint64_t unread = old.scan.denied + old.scan.failed + now.unread;
+            disk.scan.denied = unread - std::min(unread, was.unread);
+            disk.scan.failed = 0;
+            disk.scan.skipped += now.skipped - std::min(was.skipped, disk.scan.skipped + now.skipped);
+            disk.scan.cloud_files += now.cloud_files - std::min(was.cloud_files, disk.scan.cloud_files + now.cloud_files);
+            disk.scans = old.scans;
+            disk.base = old.base;
+        }
+        disk.scan.files = disk.tree[0].file_count;
+        disk.scan.bytes = disk.tree[0].size;
+        disk.system = find_folders(disk.tree, platform::system_folders());
+        // Папку могли удалить или опустошить: тогда показываем ту, где ещё что-то есть.
+        NodeId view = folder_at(disk.tree, shown);
+        if (view == kNoNode) view = disk.tree.root();
+        while (view != disk.tree.root() && disk.tree[view].size == 0) view = disk.tree[view].parent;
+        ready->town = build_town(disk, view);
+        show(std::move(ready));
+    }
+
+    void build(Tree tree, const ScanProgress& p, bool demo = false) {
+        start_building(p);
         auto ready = std::make_unique<LoadedCity>();
         ready->disk = std::make_shared<Disk>();
         ready->disk->tree = std::move(tree);
@@ -101,26 +176,12 @@ struct Loader::Shared {
         else disk.scans = history.times(disk.tree.name(disk.tree.root()));
         disk.base = load_snapshot(disk, best_time(disk.scans, now));
         ready->town = build_town(disk, disk.tree.root());
-        if (ready->town.model.city.buildings.empty())
-            return finish(State::Failed, "Здесь нет файлов, которые занимают место.");
-        if (!demo && !cancel) history.save(take_snapshot(disk.tree, now));
-        const std::lock_guard lock(mutex);
-        city = std::move(ready);
-        state = cancel ? State::Cancelled : State::Ready;
+        if (!demo && !cancel && disk.tree[0].size) history.save(take_snapshot(disk.tree, now));
+        show(std::move(ready));
     }
 };
 
 namespace {
-
-std::string reason(ListStatus s) {
-    switch (s) {
-    case ListStatus::Denied: return "Нет доступа к этой папке.";
-    case ListStatus::NotFound: return "Такой папки нет.";
-    case ListStatus::Link: return "Это ссылка на другую папку. Выберите саму папку.";
-    case ListStatus::CloudOnly: return "Эта папка есть только в облаке.";
-    default: return "Папка не читается.";
-    }
-}
 
 // Нехватка памяти в фоновом потоке не должна закрывать программу молча.
 template <class Shared, class F>
@@ -136,27 +197,29 @@ void run_in_background(std::shared_ptr<Shared> shared, F work) {
 
 } // namespace
 
-Loader::Loader(std::u16string typed_path) : shared_(std::make_shared<Shared>()) {
-    run_in_background(shared_, [path = std::move(typed_path)](Shared& s) {
+Loader::Loader(std::u16string typed_path, std::vector<std::u16string> skip) : shared_(std::make_shared<Shared>()) {
+    run_in_background(shared_, [path = std::move(typed_path), skip = std::move(skip)](Shared& s) {
         const std::u16string root = platform::normalize_path(path);
         if (root.empty()) return s.finish(State::Failed, "Это не похоже на путь к диску или папке.");
         s.used = platform::used_bytes(root);
-        Scan scan(root, platform::disk_reader());
-        while (scan.state() == ScanState::Running) {
-            if (s.cancel) {
-                scan.cancel();
-                return s.finish(State::Cancelled);
-            }
-            {
-                ScanProgress p = scan.progress();
-                const std::lock_guard lock(s.mutex);
-                s.progress = std::move(p);
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        ScanProgress p;
+        if (auto tree = s.scan(root, skip, p)) s.build(std::move(*tree), p);
+    });
+}
+
+Loader::Loader(std::shared_ptr<const Disk> disk, NodeId folder, NodeId view, std::vector<std::u16string> skip)
+    : shared_(std::make_shared<Shared>()) {
+    run_in_background(shared_, [disk = std::move(disk), folder, view, skip = std::move(skip)](Shared& s) {
+        std::u16string path, shown;
+        {
+            const std::shared_lock lock(disk->guard);
+            path = disk->tree.path(folder);
+            shown = disk->tree.path(view);
+            s.used = disk->tree[folder].size;
         }
-        if (scan.state() == ScanState::Failed) return s.finish(State::Failed, reason(scan.root_status()));
-        if (scan.state() != ScanState::Done || s.cancel) return s.finish(State::Cancelled);
-        s.build(std::move(*scan.take_tree()), scan.progress());
+        ScanProgress p;
+        const auto part = s.scan(path, skip, p);
+        if (part) s.refresh(*disk, folder, *part, shown);
     });
 }
 

@@ -31,6 +31,9 @@ bool take(std::string_view& in, T& value) {
     return true;
 }
 
+// Размер такой папки ни о чём не говорит: внутрь не заходили.
+bool incomplete(const Node& n) { return n.unread || n.skipped; }
+
 template <class F>
 void each_child(const Tree& tree, NodeId folder, F use) {
     const Node& n = tree[folder];
@@ -43,14 +46,14 @@ Snapshot take_snapshot(const Tree& tree, std::int64_t time) {
     Snapshot s;
     s.time = time;
     std::vector<NodeId> nodes{tree.root()};
-    s.folders.push_back({std::u16string(tree.name(tree.root())), 0, 0, 0, tree[tree.root()].size, tree[tree.root()].unread});
+    s.folders.push_back({std::u16string(tree.name(tree.root())), 0, 0, 0, tree[tree.root()].size, incomplete(tree[tree.root()])});
     for (std::uint32_t i = 0; i < nodes.size(); ++i) {
         const auto first = std::uint32_t(nodes.size());
         each_child(tree, nodes[i], [&](NodeId c) {
             const Node& n = tree[c];
-            if (!n.directory || n.removed || (n.size < kSavedFrom && !n.unread)) return;
+            if (!n.directory || n.removed || (n.size < kSavedFrom && !incomplete(n))) return;
             nodes.push_back(c);
-            s.folders.push_back({std::u16string(tree.name(c)), i, 0, 0, n.size, bool(n.unread)});
+            s.folders.push_back({std::u16string(tree.name(c)), i, 0, 0, n.size, incomplete(n)});
         });
         s.folders[i].first_child = first;
         s.folders[i].child_count = std::uint32_t(nodes.size()) - first;
@@ -124,7 +127,7 @@ Growth compare(const Tree& tree, NodeId folder, const Snapshot& old, std::uint64
         if (it == names.end()) return g;
         start = it->second;
     }
-    if (old.folders[start].unread || tree[folder].unread) return g;
+    if (old.folders[start].unread || incomplete(tree[folder])) return g;
     g.known = true;
     g.before = old.folders[start].size;
 
@@ -147,7 +150,7 @@ Growth compare(const Tree& tree, NodeId folder, const Snapshot& old, std::uint64
             if (it != names.end()) {
                 const SavedFolder& was = old.folders[it->second];
                 rest -= std::int64_t(n.size) - std::int64_t(was.size);
-                if (!was.unread && !n.unread) pairs.push_back({c, it->second, p, 0});
+                if (!was.unread && !incomplete(n)) pairs.push_back({c, it->second, p, 0});
                 names.erase(it);
             } else if (large(std::int64_t(n.size))) {
                 rest -= std::int64_t(n.size);

@@ -22,7 +22,8 @@ int main() {
     check(!parse_update("version=0.0.45\nsize=99999999999\nsha256=" + hash), "too big");
 
     check(parse_settings("").auto_update && parse_settings("auto_update=0\n").explorer_menu, "updates are on by default");
-    const Settings s = parse_settings(format_settings({false, false, "0.0.45"}));
+    const Settings s = parse_settings(format_settings({false, false, "0.0.45", {"D:\\Архив = старое", "/a\nskip=/b", "C:\\x"}}));
     check(!s.auto_update && !s.explorer_menu && s.tried == "0.0.45", "settings survive a round trip");
+    check(s.skip == std::vector<std::string>{"D:\\Архив = старое", "C:\\x"}, "skipped folders survive too");
     return failures ? 1 : 0;
 }

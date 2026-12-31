@@ -40,6 +40,8 @@ struct Drive {
 // Оба вызова могут долго ждать, поэтому только из фонового потока.
 std::vector<Drive> drives();
 std::u16string choose_folder();          // пусто, если человек передумал
+// Куда сохранить файл. Пусто, если человек передумал. О замене спрашивает само окно.
+std::filesystem::path choose_save_file(const std::u16string& suggested);
 // Почему окно выбора папки открыть нечем. Пусто, если всё в порядке.
 std::string no_folder_dialog();
 

@@ -47,6 +47,7 @@ struct Node {
     bool cloud : 1 = false;
     bool unread : 1 = false;        // папку не удалось прочитать
     bool removed : 1 = false;
+    bool skipped : 1 = false;       // человек просил сюда не заходить
 };
 
 class Tree {
@@ -57,6 +58,7 @@ public:
     // Добавляет всё содержимое папки за один вызов и возвращает первый узел.
     NodeId add_children(NodeId parent, std::span<const Entry> entries);
     void mark_unread(NodeId id) { nodes_[id].unread = true; }
+    void mark_skipped(NodeId id) { nodes_[id].skipped = true; }
     // Вызывается один раз, когда добавлено всё: суммы, даты, типы.
     void finish();
 
@@ -85,5 +87,19 @@ private:
     std::vector<char16_t> names_;
     char16_t separator_ = u'\\'; // «/», если корень это путь Linux
 };
+
+// Копия дерева, где содержимое папки взято из part: её просканировали отдельно.
+// Удалённые файлы в копию не попадают, номера узлов в ней другие.
+Tree with_folder(const Tree& tree, NodeId folder, const Tree& part);
+// Папка по полному пути, в Windows без учёта регистра. kNoNode, если её нет.
+NodeId folder_at(const Tree& tree, std::u16string_view path);
+// Один и тот же путь? В Windows регистр не важен.
+bool same_path(std::u16string_view a, std::u16string_view b);
+
+// Что внутри папки не вошло в размер.
+struct LeftOut {
+    std::uint64_t unread = 0, skipped = 0, cloud_files = 0;
+};
+LeftOut left_out(const Tree& tree, NodeId folder);
 
 } // namespace diskcity

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace diskcity {
 
@@ -36,6 +37,7 @@ struct ScanProgress {
     std::uint64_t links = 0;        // пропущенные ссылки
     std::uint64_t cloud_files = 0;  // файлы только в облаке: учтены с нулевым размером
     std::uint64_t cloud_folders = 0; // папки, которые пришлось бы запрашивать из облака
+    std::uint64_t skipped = 0;      // папки, в которые человек просил не заходить
     std::u16string current;         // папка, которая читается сейчас
 };
 
@@ -43,8 +45,10 @@ enum class ScanState : std::uint8_t { Running, Done, Cancelled, Failed };
 
 class Scan {
 public:
-    // threads = 0: подобрать по процессору.
-    Scan(std::u16string root, std::shared_ptr<DirectoryReader> reader, unsigned threads = 0);
+    // threads = 0: подобрать по процессору. skip: полные пути папок, в которые не
+    // заходить; на саму root это не действует.
+    Scan(std::u16string root, std::shared_ptr<DirectoryReader> reader, unsigned threads = 0,
+         std::vector<std::u16string> skip = {});
     // Не ждёт рабочие потоки: они могут стоять на зависшем сетевом диске.
     ~Scan();
     Scan(const Scan&) = delete;

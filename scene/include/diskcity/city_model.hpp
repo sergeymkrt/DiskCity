@@ -1,6 +1,7 @@
 // Город из раскладки: коробки для рендера и обратная связь «коробка - файл».
 #pragma once
 
+#include <diskcity/history.hpp>
 #include <diskcity/layout.hpp>
 #include <diskcity/pick.hpp>
 
@@ -38,6 +39,22 @@ private:
 
 // now: текущее время в секундах с 1970 года. Свежие файлы ярче, старые тусклее.
 CityModel make_city_model(City city, std::int64_t now);
+
+// ---- Раскраска ----
+struct Paint {
+    std::uint32_t color = 0; // 0xRRGGBB
+    float glow = 0;          // 0 тёмное заброшенное здание, 1 светится каждое окно
+};
+// По одному цвету на здание, в порядке city.buildings. Дальние районы получают средний.
+void apply_paint(CityModel& m, const std::vector<Paint>& buildings);
+std::vector<Paint> paint_by_type(const CityModel& m, std::int64_t now); // такой город сразу после постройки
+std::vector<Paint> paint_by_age(const CityModel& m, std::int64_t now);
+std::vector<Paint> paint_by_growth(const CityModel& m, const Tree& tree, const Growth& growth);
+
+// До месяца, до года, до трёх лет, старше. -1: даты нет.
+int age_group(std::int64_t mtime, std::int64_t now);
+inline constexpr std::uint32_t kAgeColors[4] = {0x5fe3ff, 0x6f8cff, 0xc06bff, 0xff7a3d};
+inline constexpr std::uint32_t kPlainColor = 0x5a6388, kGrewColor = 0xffb03a, kNewColor = 0xff5aa9, kShrankColor = 0x4fe39a;
 
 // 0xRRGGBB, для подписей в окне.
 std::uint32_t type_color(FileType type);
