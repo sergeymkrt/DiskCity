@@ -64,14 +64,18 @@ Settings parse_settings(std::string_view text) {
     each_pair(text, [&](std::string_view name, std::string_view value) {
         if (name == "auto_update") s.auto_update = value != "0";
         else if (name == "explorer_menu") s.explorer_menu = value != "0";
+        else if (name == "skip" && !value.empty()) s.skip.emplace_back(value);
         else if (name == "tried" && parse_version(value)) s.tried = value;
     });
     return s;
 }
 
 std::string format_settings(const Settings& s) {
-    return std::string("auto_update=") + (s.auto_update ? "1" : "0") + "\nexplorer_menu=" + (s.explorer_menu ? "1" : "0") +
-           "\ntried=" + s.tried + "\n";
+    std::string out = std::string("auto_update=") + (s.auto_update ? "1" : "0") + "\nexplorer_menu=" + (s.explorer_menu ? "1" : "0") +
+                      "\ntried=" + s.tried + "\n";
+    for (const std::string& path : s.skip)
+        if (path.find_first_of("\r\n") == path.npos) out += "skip=" + path + "\n"; // в Linux имя может быть и таким
+    return out;
 }
 
 } // namespace diskcity

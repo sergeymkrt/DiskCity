@@ -192,6 +192,31 @@ std::u16string choose_folder() {
     return out;
 }
 
+fs::path choose_save_file(const std::u16string& suggested) {
+    fs::path out;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileSaveDialog* dialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
+        FILEOPENDIALOGOPTIONS options = 0;
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_DONTADDTORECENT);
+        const COMDLG_FILTERSPEC types[] = {{L"Таблица CSV", L"*.csv"}};
+        dialog->SetFileTypes(1, types);
+        dialog->SetDefaultExtension(L"csv");
+        dialog->SetFileName(reinterpret_cast<const wchar_t*>(suggested.c_str()));
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->Show(nullptr)) && SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) out = path;
+            CoTaskMemFree(path);
+            item->Release();
+        }
+        dialog->Release();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    return out;
+}
+
 std::u16string normalize_path(const std::u16string& typed) { return normalize_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_drive(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_windows_reader(); }

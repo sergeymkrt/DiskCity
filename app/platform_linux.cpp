@@ -216,6 +216,16 @@ std::u16string choose_folder() {
     return from_native(path);
 }
 
+fs::path choose_save_file(const std::u16string& suggested) {
+    const std::string program = dialog_program(), home = env("HOME").empty() ? "/" : env("HOME");
+    const std::string start = home + "/" + to_native(suggested);
+    std::string path;
+    if (program == "zenity") path = run({program, "--file-selection", "--save", "--confirm-overwrite", "--filename=" + start});
+    else if (program == "kdialog") path = run({program, "--getsavefilename", start});
+    if (path.ends_with('\n')) path.pop_back();
+    return path;
+}
+
 std::u16string normalize_path(const std::u16string& typed) { return normalize_linux_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_mount(root); }
 std::shared_ptr<DirectoryReader> disk_reader() { return make_linux_reader(); }
@@ -252,8 +262,15 @@ bool show_in_folder(const std::u16string& path) {
 // Архив для Linux сам не обновляется.
 bool installed() { return false; }
 bool being_updated() { return false; }
-Settings load_settings() { return {}; }
-void save_settings(const Settings&) {}
+Settings load_settings() {
+    std::ifstream file(log_path().parent_path() / "settings.txt", std::ios::binary);
+    return parse_settings(std::string{std::istreambuf_iterator<char>(file), {}});
+}
+void save_settings(const Settings& s) {
+    std::error_code ec;
+    fs::create_directories(log_path().parent_path(), ec);
+    std::ofstream(log_path().parent_path() / "settings.txt", std::ios::binary) << format_settings(s);
+}
 bool other_copy_open() { return false; }
 FoundUpdate find_update() { return {}; }
 ReadyUpdate download_update(const UpdateInfo&) { return {}; }

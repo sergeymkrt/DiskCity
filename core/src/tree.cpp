@@ -1,5 +1,7 @@
 #include <diskcity/tree.hpp>
 
+#include <diskcity/text.hpp>
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -150,6 +152,93 @@ std::vector<NodeId> Tree::largest_files(std::size_t count, NodeId folder) const 
         }
     }
     std::sort_heap(out.begin(), out.end(), bigger);
+    return out;
+}
+
+Tree with_folder(const Tree& tree, NodeId folder, const Tree& part) {
+    Tree out(tree.name(tree.root()));
+    struct Step {
+        const Tree* from;
+        NodeId source, target;
+    };
+    const auto start = [&](const Tree* from, NodeId source, NodeId target) {
+        return from == &tree && source == folder ? Step{&part, part.root(), target} : Step{from, source, target};
+    };
+    std::vector<Step> left{start(&tree, tree.root(), out.root())};
+    std::vector<Entry> entries;
+    std::vector<NodeId> sources;
+    while (!left.empty()) {
+        const Step step = left.back();
+        left.pop_back();
+        const Tree& from = *step.from;
+        const Node& dir = from[step.source];
+        if (dir.unread) out.mark_unread(step.target);
+        if (dir.skipped) out.mark_skipped(step.target);
+        entries.clear();
+        sources.clear();
+        for (std::uint32_t k = 0; k < dir.child_count; ++k) {
+            const NodeId i = dir.first_child + k;
+            const Node& n = from[i];
+            if (n.removed) continue;
+            entries.push_back({.name = from.name(i), .size = n.directory ? 0 : n.size, .mtime = n.mtime,
+                               .directory = n.directory, .cloud = n.cloud});
+            sources.push_back(i);
+        }
+        const NodeId first = out.add_children(step.target, entries);
+        for (std::size_t k = 0; k < entries.size(); ++k)
+            if (entries[k].directory) left.push_back(start(&from, sources[k], NodeId(first + k)));
+    }
+    out.finish();
+    return out;
+}
+
+bool same_path(std::u16string_view a, std::u16string_view b) {
+    if (a.size() != b.size()) return false;
+    if (a.starts_with(u'/')) return a == b;
+    return std::equal(a.begin(), a.end(), b.begin(), [](char16_t x, char16_t y) { return fold_case(x) == fold_case(y); });
+}
+
+NodeId folder_at(const Tree& tree, std::u16string_view path) {
+    const std::u16string_view root = tree.name(tree.root());
+    if (path.size() < root.size() || !same_path(path.substr(0, root.size()), root)) return kNoNode;
+    const char16_t separator = root.starts_with(u'/') ? u'/' : u'\\';
+    path.remove_prefix(root.size());
+    if (!path.empty() && !root.ends_with(separator) && !path.starts_with(separator)) return kNoNode;
+    NodeId at = tree.root();
+    while (true) {
+        while (path.starts_with(separator)) path.remove_prefix(1);
+        if (path.empty()) return at;
+        const std::u16string_view name = path.substr(0, std::min(path.find(separator), path.size()));
+        path.remove_prefix(name.size());
+        // Папки, чьи имена отличаются только регистром, в Windows редки, но бывают: точное имя важнее.
+        NodeId next = kNoNode;
+        for (std::uint32_t k = 0; k < tree[at].child_count; ++k) {
+            const NodeId i = tree[at].first_child + k;
+            if (!tree[i].directory || tree[i].removed) continue;
+            const bool same = tree.name(i) == name;
+            if (same || (next == kNoNode && separator == u'\\' && same_path(tree.name(i), name))) next = i;
+            if (same) break;
+        }
+        if (next == kNoNode) return kNoNode;
+        at = next;
+    }
+}
+
+LeftOut left_out(const Tree& tree, NodeId folder) {
+    LeftOut out;
+    std::vector<NodeId> left{folder};
+    while (!left.empty()) {
+        const Node& n = tree[left.back()];
+        left.pop_back();
+        if (n.removed) continue;
+        if (!n.directory) {
+            out.cloud_files += n.cloud;
+            continue;
+        }
+        out.unread += n.unread;
+        out.skipped += n.skipped;
+        for (std::uint32_t k = 0; k < n.child_count; ++k) left.push_back(n.first_child + k);
+    }
     return out;
 }
 

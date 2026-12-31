@@ -5,6 +5,7 @@
 #include "platform.hpp"
 #include "widgets.hpp"
 
+#include <diskcity/csv.hpp>
 #include <diskcity/folders.hpp>
 #include <diskcity/scene.hpp>
 #include <diskcity/search.hpp>
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <map>
 #include <string>
 #include <unordered_set>
@@ -93,6 +95,9 @@ struct Cleaning {
     std::shared_ptr<dc::SweepProgress> progress; // есть, когда очистка уже идёт
 };
 
+// Что означает цвет зданий.
+enum class Colors { Type, Age, Growth };
+
 // Что показывает правая панель, пока ничего не ищут.
 enum class Tab { Folders, Big, Old, Growth, Junk, Copies, Types };
 
@@ -131,6 +136,7 @@ struct View {
     dc::Later<std::vector<dc::platform::Drive>> drives_later;
     dc::Later<std::u16string> folder_later;
     std::unique_ptr<dc::Loader> loader;
+    bool partial = false; // обновляем одну папку: если не вышло, прежний город остаётся
     std::unique_ptr<dc::LoadedCity> city;
     dc::Later<dc::Town> backdrop_later; // выдуманный город за начальным экраном
     bool backdrop_asked = false;
@@ -197,6 +203,9 @@ struct View {
     Tab tab = Tab::Big;
     std::size_t old_years = 0;  // номер в kOldYears
     int type_open = -1;         // тип, файлы которого раскрыты
+
+    Colors colors = Colors::Type;
+    dc::Later<std::string> save_later; // выгрузка в таблицу: что сказать человеку
 
     // Таблица папок
     std::vector<dc::FolderRow> folder_list;
@@ -267,6 +276,7 @@ struct View {
     void open(std::unique_ptr<dc::Loader> next) {
         stop_copies(); // не мешаем сканированию читать диск
         loader = std::move(next);
+        partial = false;
         message.clear();
         screen = Screen::Loading;
         poll();
@@ -351,9 +361,27 @@ struct View {
     const dc::Tree& tree() const { return city->tree(); }
     const dc::CityModel& model() const { return city->town.model; }
 
+    // Красит здания из city->town. Сами здания остаются на местах.
+    void paint() {
+        dc::CityModel& m = city->town.model;
+        const std::int64_t now = std::time(nullptr);
+        dc::apply_paint(m, colors == Colors::Age      ? dc::paint_by_age(m, now)
+                           : colors == Colors::Growth ? dc::paint_by_growth(m, tree(), city->town.growth)
+                                                      : dc::paint_by_type(m, now));
+    }
+    void show_colors(Colors by) {
+        if (colors == by) return;
+        colors = by;
+        paint();
+        dc::scene::set_city(model().boxes, model().clusters);
+        hint.clear();
+        refresh();
+    }
+
     // Отдаёт рендеру город из city->town. Камеру не трогает.
     void show_town() {
         const dc::CityModel& m = model();
+        if (colors != Colors::Type) paint();
         dc::scene::set_city(m.boxes, m.clusters);
         effects.hidden = dc::kNoBox; // номера коробок теперь другие
         dc::scene::set_effects(effects);
@@ -564,8 +592,13 @@ struct View {
             const std::unique_lock lock(city->disk->guard);
             city->disk->base = c.base;
         }
-        if (c.folder == city->town.root && !town_later.pending()) city->town.growth = std::move(c.growth);
-        else build_town(town_later.pending() ? tree().root() : city->town.root);
+        if (c.folder == city->town.root && !town_later.pending()) {
+            city->town.growth = std::move(c.growth);
+            if (colors == Colors::Growth) {
+                paint();
+                dc::scene::set_city(model().boxes, model().clusters);
+            }
+        } else build_town(town_later.pending() ? tree().root() : city->town.root);
         ui->set_scroll_offset("list", 0);
         refresh();
     }
@@ -837,7 +870,85 @@ struct View {
 
     void rescan() {
         open(city->disk->demo ? std::make_unique<dc::Loader>(tree()[tree().root()].file_count)
-                              : std::make_unique<dc::Loader>(tree().path(tree().root())));
+                              : std::make_unique<dc::Loader>(tree().path(tree().root()), skipped_paths()));
+    }
+
+    // Только эта папка, остальной диск остаётся как был.
+    void rescan_folder(dc::NodeId folder) {
+        if (city->disk->demo) return tell("Это выдуманный диск, обновлять в нём нечего.");
+        if (folder == tree().root()) return rescan();
+        open(std::make_unique<dc::Loader>(city->disk, folder, city->town.root, skipped_paths()));
+        partial = true;
+    }
+
+    std::vector<std::u16string> skipped_paths() const {
+        std::vector<std::u16string> out;
+        for (const std::string& path : settings.skip) out.push_back(dc::utf16(path));
+        return out;
+    }
+
+    // Больше не заходить в папку. С диска ничего не удаляется.
+    void skip_folder(dc::NodeId folder) {
+        if (folder == tree().root() || town_later.pending()) return;
+        const std::string path = dc::utf8(tree().path(folder)), name = "«" + dc::utf8(tree().name(folder)) + "»";
+        if (!city->disk->demo) {
+            if (std::find(settings.skip.begin(), settings.skip.end(), path) == settings.skip.end()) settings.skip.push_back(path);
+            dc::platform::save_settings(settings);
+        }
+        {
+            const std::unique_lock lock(city->disk->guard);
+            const dc::LeftOut was = dc::left_out(tree(), folder);
+            city->disk->tree.remove_all(folder);
+            city->disk->tree.mark_skipped(folder);
+            city->disk->scan.skipped += 1 - std::min(was.skipped, city->disk->scan.skipped + 1);
+        }
+        if (copies) copies->drop_removed(tree());
+        select({});
+        dc::NodeId root = city->town.root;
+        if (tree().inside(root, folder)) root = tree()[folder].parent;
+        while (root != tree().root() && tree()[root].size == 0) root = tree()[root].parent;
+        go_after = dc::kNoNode;
+        build_town(root);
+        if (!query.empty()) start_search();
+        tell(name + " больше не сканируется. На диске ничего не изменилось, вернуть папку можно в настройках.");
+    }
+    void unskip_folder(std::size_t i) {
+        if (i >= settings.skip.size()) return;
+        const std::string path = settings.skip[i];
+        settings.skip.erase(settings.skip.begin() + std::ptrdiff_t(i));
+        dc::platform::save_settings(settings);
+        // Если она есть в этом городе, сразу её и сканируем.
+        const dc::NodeId here = city && !city->disk->demo ? dc::folder_at(tree(), dc::utf16(path)) : dc::kNoNode;
+        if (screen == Screen::City && here != dc::kNoNode && here != tree().root() && tree()[here].skipped) {
+            settings_open = false;
+            return rescan_folder(here);
+        }
+        refresh();
+    }
+
+    // ---- Выгрузка в таблицу ----
+
+    // Всё найденное или все папки внутри текущей, а не только то, что видно в списке.
+    bool can_save_table() const { return query.empty() ? list_open && tab == Tab::Folders : found.files + found.folders > 0; }
+    void save_table() {
+        if (save_later.pending() || !can_save_table()) return;
+        save_later = dc::Later<std::string>::run([disk = city->disk, text = dc::utf16(query), folder = city->town.root]() -> std::string {
+            const auto path = dc::platform::choose_save_file(text.empty() ? u"DiskCity папки.csv" : u"DiskCity поиск.csv");
+            if (path.empty()) return {};
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            std::size_t rows = 0;
+            {
+                const std::shared_lock lock(disk->guard);
+                const auto items = text.empty() ? dc::all_folders(disk->tree, folder)
+                                                : dc::find(disk->tree, dc::parse_query(text, std::time(nullptr)), disk->tree.size()).best;
+                rows = items.size();
+                dc::write_csv(out, disk->tree, items);
+            }
+            out.close();
+            if (out.fail()) return "Не удалось записать таблицу. Возможно, файл открыт в другой программе или на диске нет места.";
+            return "Таблица сохранена, строк: " + dc::grouped(rows) + ".";
+        });
+        poll();
     }
 
     // Фоновые потоки не будят окно сами, поэтому спрашиваем их, пока есть кого.
@@ -855,6 +966,7 @@ struct View {
                 refresh();
                 go_to_first();
             }
+            if (auto t = save_later.take(); t && !t->empty()) tell(*t);
             if (auto c = compare_later.take()) compared(std::move(*c));
             if (auto c = check_later.take(); c && removal) {
                 removal->check = std::move(c->check);
@@ -878,7 +990,7 @@ struct View {
                 refresh();
             }
             if (auto f = folder_later.take()) {
-                if (!f->empty()) open(std::make_unique<dc::Loader>(*f));
+                if (!f->empty()) open(std::make_unique<dc::Loader>(*f, skipped_paths()));
                 refresh();
             }
             if (loader) {
@@ -891,9 +1003,10 @@ struct View {
                         exit_code = 4;
                         ui->window_close();
                     }
-                    show_start(loader->error());
+                    if (partial) keep_city("Не удалось обновить папку. " + std::string(loader->error()));
+                    else show_start(loader->error());
                     break;
-                case State::Cancelled: show_start(); break;
+                case State::Cancelled: partial ? keep_city() : show_start(); break;
                 default: break;
                 }
                 refresh();
@@ -901,7 +1014,7 @@ struct View {
             if (loader || backdrop_later.pending() || drives_later.pending() || folder_later.pending() || town_later.pending() ||
                 found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending() ||
                 find_later.pending() || download_later.pending() || copies_later.pending() || sweep_later.pending() ||
-                compare_later.pending() || menu_later.pending())
+                compare_later.pending() || menu_later.pending() || save_later.pending())
                 poll();
         });
     }
@@ -910,7 +1023,6 @@ struct View {
 
     void start_updates() {
         if (!dc::platform::installed() || options.smoke_seconds > 0) return;
-        settings = dc::platform::load_settings();
         // При каждом запуске приводим меню к настройке: программу могли и переставить в другую папку.
         apply_explorer_menu();
         just_updated = options.updated;
@@ -1174,6 +1286,10 @@ struct View {
         if (selected_box != dc::kNoBox) add(icons::kFly, "Подлететь", "", kCyan, [this] { fly_to(selected_box); });
         if (!city->disk->demo)
             add(icons::kExplorer, dc::platform::show_in_folder_label(), "", kCyan, [this] { show_in_folder(selected.node); });
+        if (n.directory && !selected.group && !city->disk->demo)
+            add(icons::kRefresh, "Обновить эту папку", selected.node == city->town.root ? "Ctrl+F5" : "", kCyan, [this] { rescan_folder(selected.node); });
+        if (n.directory && !selected.group && selected.node != tree().root())
+            add(icons::kEyeOff, "Не сканировать", "", kCyan, [this] { skip_folder(selected.node); });
         add(icons::kCopy, "Скопировать путь", "", kCyan, [this] { copy_path(); });
         if (!folder && can_remove()) add(icons::kTrash, "В корзину…", "Delete", 0xFF8FAE, [this] { ask_removal(); });
 
@@ -1566,7 +1682,7 @@ struct View {
             s.bg = rgba(0xA9B8FF, 48);
             s.border_color = rgba(kCyan, 170);
         });
-        row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root)); });
+        row.on_click([this, root = d.root] { open(std::make_unique<dc::Loader>(root, skipped_paths())); });
         const std::string used = d.total ? dc::human(d.used) + " из " + dc::human(d.total) : std::string();
         const float right = used.empty() ? 0 : text_width(used, 13) + 4, left = kWords - right - 8;
         Element name = strong(short_name(dc::utf8(d.root) + (d.label.empty() ? "" : "  " + dc::utf8(d.label)), 15, left * 0.94f), 15, kBright);
@@ -1640,9 +1756,15 @@ struct View {
         return c;
     }
 
+    void keep_city(const std::string& why = {}) {
+        loader.reset();
+        back_to_city();
+        if (!why.empty()) tell(why);
+    }
     void cancel_loading() {
         loader->cancel();
-        show_start();
+        if (partial) keep_city();
+        else show_start();
     }
 
     // Путь от диска до папки, в которой мы сейчас. Щелчок поднимает на этот уровень.
@@ -1714,6 +1836,7 @@ struct View {
         if (const auto n = scan.denied + scan.failed) left_out = "Не прочитано: " + dc::folders_count(n);
         if (const auto n = scan.cloud_files)
             left_out += (left_out.empty() ? "Только в облаке: " : "  ·  только в облаке: ") + dc::files_count(n);
+        if (const auto n = scan.skipped) left_out += (left_out.empty() ? "Пропущено: " : "  ·  пропущено: ") + dc::folders_count(n);
         if (!left_out.empty()) c.child(label(left_out, 12, kDim));
         Element r = strip();
         const auto step = [&](const char* svg, const char* what, bool on, auto action) {
@@ -1783,7 +1906,7 @@ struct View {
 
     float list_height() const {
         const float above = (filters_open ? 3 * 46.0f : 0) + (list_open && query.empty() ? 34.0f : 0); // фильтры и второй ряд вкладок
-        return std::max(120.0f, area.h - (help ? 684 : 272) - above);
+        return std::max(120.0f, area.h - (help ? 784 : 316) - above);
     }
 
     Element search_card() {
@@ -1828,12 +1951,16 @@ struct View {
         c.child(top);
         if (filters_open) add_filters(c, kInner);
 
-        const bool open = list_open || !query.empty();
+        // Подсказка по управлению высокая: в невысоком окне список уступает ей место.
+        const bool open = (list_open || !query.empty()) && !(help && area.h < 930);
         if (open && query.empty()) c.child(tabs(kInner));
         Element head = strip();
-        Element caption = label(wrapped(list_title(), 13, query.empty() ? kInner - 40 : kInner - 4), 13, kDim);
-        caption.w(px(query.empty() ? kInner - 36 : kInner));
+        const float buttons = (query.empty() ? 36.0f : 0) + (can_save_table() ? 36.0f : 0);
+        Element caption = label(wrapped(list_title(), 13, kInner - buttons - 4), 13, kDim);
+        caption.w(px(kInner - buttons));
         head.child(caption);
+        if (can_save_table())
+            head.child(hinted(small_button(icons::kDownload, [this] { save_table(); }), "Сохранить таблицей (CSV)"));
         if (query.empty()) {
             Element side = div();
             side.w(px(28)).flex().justify_end();
@@ -2206,14 +2333,28 @@ struct View {
         c.key("card2").absolute().bottom(16).right(16).gap(8).px(16).py(10);
         Element types = strip(14);
         // В узком окне цвета не помещаются рядом с карточкой файла.
-        const bool colors = help || !selected || area.w > 1100;
-        for (int i = 0; colors && i < dc::kFileTypeCount; ++i) {
-            const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
-            Element item = strip(6), dot = div();
-            dot.w(px(9)).h(px(9)).shrink(0).rounded(3).bg(rgb(dc::type_color(type)));
-            dot.shadow(8, 0, rgba(dc::type_color(type), 170));
-            item.child(dot).child(label(dc::type_name(type), 12, kText));
-            types.child(item);
+        const bool room = help || !selected || area.w > 1100;
+        const auto item = [&](const std::string& name, std::uint32_t color) {
+            Element e = strip(6), dot = div();
+            dot.w(px(9)).h(px(9)).shrink(0).rounded(3).bg(rgb(color)).shadow(8, 0, rgba(color, 170));
+            types.child(e.child(dot).child(label(name, 12, kText)));
+        };
+        if (!room) {
+        } else if (colors == Colors::Type) {
+            for (int i = 0; i < dc::kFileTypeCount; ++i) {
+                const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
+                item(dc::type_name(type), dc::type_color(type));
+            }
+        } else if (colors == Colors::Age) {
+            const char* names[] = {"до месяца", "до года", "до 3 лет", "старше"};
+            for (std::size_t i = 0; i < 4; ++i) item(names[i], dc::kAgeColors[i]);
+        } else if (!city->town.growth.known) {
+            types.child(label("Сравнить пока не с чем: нужно второе сканирование", 12, kText));
+        } else {
+            item("выросло", dc::kGrewColor);
+            item("новое", dc::kNewColor);
+            item("уменьшилось", dc::kShrankColor);
+            item("без перемен", dc::kPlainColor);
         }
         types.child(button(icons::kKeyboard, help ? "Скрыть (F1)" : "Управление", Look::Quiet, [this] { toggle(help); }));
         if (help) {
@@ -2228,6 +2369,8 @@ struct View {
                 {{"Backspace"}, "на папку выше"},
                 {{"Alt", "←", "→"}, "назад и вперёд по папкам"},
                 {{"L"}, "названия папок над городом"},
+                {{"C"}, "что означает цвет зданий"},
+                {{"Ctrl", "F5"}, "обновить только эту папку"},
                 {{"Tab"}, "спрятать или вернуть панели"},
             };
             c.child(strong("Управление", 15, kBright));
@@ -2237,11 +2380,15 @@ struct View {
                 for (const char* k : keys) caps.child(keycap(k));
                 c.child(row.child(caps).child(label(does, 13, kText)));
             }
-            c.child(label("Чем свежее файл, тем ярче здание.", 13, kDim));
+            if (colors == Colors::Type) c.child(label("Чем свежее файл, тем ярче здание.", 13, kDim));
             Element meter = label(status, 12, kDim);
             meter.key("status").w(px(400));
             c.child(meter);
         }
+        Element by = strip(10), modes = segments(252);
+        const std::pair<Colors, const char*> all[] = {{Colors::Type, "Тип"}, {Colors::Age, "Возраст"}, {Colors::Growth, "Рост"}};
+        for (const auto& [mode, name] : all) modes.child(segment(name, colors == mode, [this, mode = mode] { show_colors(mode); }));
+        c.child(by.child(label("Цвет зданий", 12, kDim)).child(modes));
         c.child(types);
         return c;
     }
@@ -2501,6 +2648,26 @@ struct View {
                             waiting ? update_text() : "DiskCity обновлён до версии " DISKCITY_VERSION ".", std::move(r));
     }
 
+    // Папки, в которые не заходим. Крестик возвращает папку.
+    void add_skipped(Element& c, float width) {
+        if (settings.skip.empty()) {
+            c.child(label(wrapped("Чтобы не сканировать папку, выберите это в её меню по правой кнопке мыши.", 13, width - 4), 13, kDim).w(px(width)));
+            return;
+        }
+        c.child(strong("Не сканируются", 14, kBright));
+        Element list = div();
+        list.flex_col().gap(2).w(px(width)).max_h(px(132)).scroll_enabled(true).scroll_key("skipped");
+        list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
+        for (std::size_t i = 0; i < settings.skip.size(); ++i) {
+            Element row = strip(8);
+            row.w(px(width - 12)).px(10).h(px(32)).rounded(9).bg(rgba(0xA9B8FF, 18));
+            row.child(line(path_tail(settings.skip[i], 13, width - 80), 13, kText, width - 80)).child(spacer());
+            row.child(small_button(icons::kClose, [this, i] { unskip_folder(i); }));
+            list.child(row);
+        }
+        c.child(list);
+    }
+
     Element settings_card() {
         constexpr float kInner = 480;
         Element c = dialog(icons::kSettings, kCyan, "Настройки", kInner);
@@ -2523,6 +2690,7 @@ struct View {
             paragraph(update_text(), updating.step == Updating::Step::Failed ? kWarn : kText);
             c.child(switch_row("Пункт в меню Проводника", settings.explorer_menu, kInner, [this] { set_explorer_menu(!settings.explorer_menu); }));
             paragraph("Правый щелчок по папке или диску, «Сканировать в DiskCity». В Windows 11 пункт спрятан за «Показать дополнительные параметры».", kDim);
+            add_skipped(c, kInner);
             r.child(button(nullptr, "Закрыть (Esc)", Look::Quiet, [this] { close_settings(); }));
             if (updating.step == Updating::Step::Ready)
                 r.child(button(icons::kDownload, "Обновить сейчас", Look::Main, [this] { update_now(); }));
@@ -2532,6 +2700,7 @@ struct View {
             return c;
         }
         c.child(label("Версия " DISKCITY_VERSION ", без установки", 14, kText));
+        add_skipped(c, kInner);
         paragraph("Эта копия сама не обновляется и в сеть не ходит. Новую версию можно скачать на странице релизов. "
                   "В Windows там же есть установщик: с ним программа обновляется сама.", kDim);
         c.child(r.child(button(nullptr, "Закрыть (Esc)", Look::Main, [this] { close_settings(); })));
@@ -2560,8 +2729,9 @@ struct View {
         if (screen == Screen::Loading && code == kEscape) return cancel_loading(), true;
         if (screen == Screen::Start && code == kEscape && city) return back_to_city(), true;
         if (screen != Screen::City) return false;
-        if (ctrl && code == 'F') panels = true, refresh();
+        if (ctrl && code == 'F') panels = true, help = false, refresh();
         if (ctrl && code == 'F') return ui->focus_edit(field_name()), true;
+        if (ctrl && code == kF5) return rescan_folder(city->town.root), true;
         if (alt && code == kLeftKey) return go_back(), true;
         if (alt && code == kRightKey) return go_forward(), true;
         if (typing() && !query.empty() && (code == kUp || code == kDown)) return pick_row(code == kDown ? 1 : -1), true;
@@ -2578,6 +2748,7 @@ struct View {
         case kBackspace: go_up(); return true;
         case kDelete: ask_removal(); return true;
         case 'L': toggle_labels(); return true;
+        case 'C': show_colors(Colors((int(colors) + 1) % 3)); return true;
         case kF5: rescan(); return true;
         default: break;
         }
@@ -2615,9 +2786,10 @@ struct View {
                 return KeyResult{.handled = (e.pressed() || (typing() && e.repeat())) && key(e.key, e.ctrl(), e.alt())};
             });
             dress_up();
+            if (options.smoke_seconds <= 0) settings = dc::platform::load_settings();
             start_updates();
             if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
-            else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path));
+            else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path, skipped_paths()));
             else show_start();
         }
         surface->set_scale(host.scale());

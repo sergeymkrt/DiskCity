@@ -104,7 +104,10 @@ class Loader {
 public:
     enum class State { Scanning, Building, Ready, Cancelled, Failed };
 
-    explicit Loader(std::u16string typed_path);
+    // skip: папки, в которые не заходить.
+    Loader(std::u16string typed_path, std::vector<std::u16string> skip);
+    // Сканирует заново только folder, остальное берёт из disk. Потом показывает папку view.
+    Loader(std::shared_ptr<const Disk> disk, NodeId folder, NodeId view, std::vector<std::u16string> skip);
     explicit Loader(std::size_t demo_files);
     ~Loader();
     Loader(const Loader&) = delete;
