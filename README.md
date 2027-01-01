@@ -7,7 +7,7 @@
 **Your disk as a neon 3D city. Find what takes up space and clear it out.**
 
 [![Latest release](https://img.shields.io/github/v/release/sergeymkrt/diskcity?label=release&color=ff4fa3)](https://github.com/sergeymkrt/diskcity/releases/latest)
-[![Build](https://github.com/sergeymkrt/diskcity/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/sergeymkrt/diskcity/actions/workflows/build.yml)
+[![Build](https://img.shields.io/github/actions/workflow/status/sergeymkrt/diskcity/build.yml?branch=master&label=build)](https://github.com/sergeymkrt/diskcity/actions/workflows/build.yml)
 ![Windows 10/11 and Linux](https://img.shields.io/badge/Windows%2010%2F11-and%20Linux-8f7bff)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-5ad8ff)
 
