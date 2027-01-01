@@ -65,6 +65,10 @@ Settings parse_settings(std::string_view text) {
         if (name == "auto_update") s.auto_update = value != "0";
         else if (name == "explorer_menu") s.explorer_menu = value != "0";
         else if (name == "skip" && !value.empty()) s.skip.emplace_back(value);
+        else if (name == "recent" && !value.empty() && s.recent.size() < kRecentPlaces) s.recent.emplace_back(value);
+        else if (name == "colors") s.colors = value == "1" ? 1 : value == "2" ? 2 : 0;
+        else if (name == "highlight") s.highlight = value != "0";
+        else if (name == "labels") s.labels = value != "0";
         else if (name == "tried" && parse_version(value)) s.tried = value;
     });
     return s;
@@ -72,10 +76,21 @@ Settings parse_settings(std::string_view text) {
 
 std::string format_settings(const Settings& s) {
     std::string out = std::string("auto_update=") + (s.auto_update ? "1" : "0") + "\nexplorer_menu=" + (s.explorer_menu ? "1" : "0") +
-                      "\ntried=" + s.tried + "\n";
-    for (const std::string& path : s.skip)
-        if (path.find_first_of("\r\n") == path.npos) out += "skip=" + path + "\n"; // в Linux имя может быть и таким
+                      "\ntried=" + s.tried + "\ncolors=" + std::to_string(s.colors) + "\nhighlight=" + (s.highlight ? "1" : "0") +
+                      "\nlabels=" + (s.labels ? "1" : "0") + "\n";
+    const auto add = [&](const char* name, const std::vector<std::string>& paths) {
+        for (const std::string& path : paths)
+            if (path.find_first_of("\r\n") == path.npos) out += name + path + "\n"; // в Linux имя может быть и таким
+    };
+    add("skip=", s.skip);
+    add("recent=", s.recent);
     return out;
+}
+
+void remember_place(Settings& s, const std::string& path) {
+    std::erase(s.recent, path);
+    s.recent.insert(s.recent.begin(), path);
+    if (s.recent.size() > kRecentPlaces) s.recent.resize(kRecentPlaces);
 }
 
 } // namespace diskcity

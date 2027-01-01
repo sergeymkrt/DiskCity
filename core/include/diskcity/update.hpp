@@ -28,7 +28,14 @@ struct Settings {
     bool explorer_menu = true; // «Сканировать в DiskCity» в меню Проводника
     std::string tried; // версия, которую уже пробовали поставить: не повторяем без спроса
     std::vector<std::string> skip; // папки, которые не сканировать, UTF-8
+    std::vector<std::string> recent; // что показывали раньше, последнее первым, UTF-8
+    int colors = 0;          // что означает цвет зданий: 0 тип, 1 возраст, 2 рост
+    bool highlight = true;   // подсвечивать в городе найденное
+    bool labels = true;      // названия папок над городом
 };
+inline constexpr std::size_t kRecentPlaces = 8;
+// Ставит место первым. Повторы и самые давние места уходят.
+void remember_place(Settings& s, const std::string& path);
 Settings parse_settings(std::string_view text);
 std::string format_settings(const Settings& s);
 

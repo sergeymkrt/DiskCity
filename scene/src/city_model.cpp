@@ -292,6 +292,37 @@ std::vector<Paint> paint_by_growth(const CityModel& m, const Tree& tree, const G
     return out;
 }
 
+std::vector<Paint> paint_marked(const CityModel& m, const Tree& tree, const std::vector<bool>& marks) {
+    std::vector<Paint> out(m.city.buildings.size(), {kDimColor, 0.06f});
+    if (m.city.districts.empty()) return out;
+    constexpr Paint kFound{kFoundColor, 0.95f};
+    // Район каждого узла: свой или тот, в который папка вошла целиком.
+    std::vector<std::uint32_t> home(tree.size(), CityModel::kNone);
+    std::vector<bool> own(tree.size()); // у файла своё здание
+    for (std::uint32_t i = 0; i < m.city.districts.size(); ++i) home[m.city.districts[i].node] = i;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const Building& b = m.city.buildings[i];
+        if (b.group) continue;
+        own[b.node] = true;
+        if (b.node < marks.size() && marks[b.node]) out[i] = kFound;
+    }
+    std::vector<std::uint64_t> merged(m.city.districts.size()); // сколько отмечено внутри «ещё N файлов»
+    for (NodeId i = m.city.districts[0].node + 1; i < tree.size(); ++i) { // родитель всегда раньше
+        if (home[i] == CityModel::kNone) home[i] = home[tree[i].parent];
+        if (home[i] != CityModel::kNone && i < marks.size() && marks[i] && !own[i] && !tree[i].directory && !tree[i].removed)
+            merged[home[i]] += tree[i].size;
+    }
+    const Rgb dim = from_hex(kDimColor), bright = from_hex(kFoundColor);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const Building& b = m.city.buildings[i];
+        if (!b.group || merged[b.district] == 0 || b.size == 0) continue;
+        const float k = 0.3f + 0.7f * float(std::min(1.0, double(merged[b.district]) / double(b.size)));
+        const auto mix = [&](float from, float to) { return std::uint32_t(from + (to - from) * k + 0.5f); };
+        out[i] = {mix(dim.r, bright.r) << 16 | mix(dim.g, bright.g) << 8 | mix(dim.b, bright.b), kFound.glow * k};
+    }
+    return out;
+}
+
 namespace {
 Camera look_at(const Camera& now, float x, float z, float distance) {
     Camera c = now;

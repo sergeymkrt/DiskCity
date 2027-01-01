@@ -98,8 +98,14 @@ struct Cleaning {
 // Что означает цвет зданий.
 enum class Colors { Type, Age, Growth };
 
+// Результат поиска. marks: всё найденное по номеру узла, чтобы подсветить в городе.
+struct SearchResult {
+    dc::Found found;
+    std::vector<bool> marks;
+};
+
 // Что показывает правая панель, пока ничего не ищут.
-enum class Tab { Folders, Big, Old, Growth, Junk, Copies, Types };
+enum class Tab { Folders, Big, Old, Growth, Tips, Types, Junk, Copies };
 
 // Обновление установленной программы.
 struct Updating {
@@ -193,7 +199,7 @@ struct View {
     int query_field = 0; // новый номер даёт пустое поле
     dc::Found found;
     std::string found_for;
-    dc::Later<dc::Found> found_later;
+    dc::Later<SearchResult> found_later;
     std::string searching_for;
     bool enter_pressed = false;
     std::shared_ptr<std::atomic<bool>> stop_search;
@@ -205,6 +211,14 @@ struct View {
     int type_open = -1;         // тип, файлы которого раскрыты
 
     Colors colors = Colors::Type;
+    // Подсветка: в городе горит то же, что в списке справа.
+    std::vector<bool> marks;     // пусто, если подсвечивать нечего
+    std::string marks_for;       // для какого списка они посчитаны или считаются
+    dc::Later<std::vector<bool>> marks_later;
+    int repaints = 0;            // сколько раз город перекрашен, для пробного запуска
+    dc::Later<dc::platform::Room> room_later;
+    std::optional<dc::platform::Room> room; // место на диске и корзина, для «Советов»
+
     dc::Later<std::string> save_later; // выгрузка в таблицу: что сказать человеку
 
     // Таблица папок
@@ -267,6 +281,7 @@ struct View {
     // Перестроить панели. Город перерисовываем вместе с ними: иначе BambouI
     // обновляет только изменившиеся куски, и новая карточка выходит с дырами.
     void refresh() {
+        follow_list();
         surface->request_invalidate();
         ui->request_repaint();
     }
@@ -328,6 +343,14 @@ struct View {
     void show_city(std::unique_ptr<dc::LoadedCity> next) {
         city = std::move(next);
         loader.reset();
+        marks.clear(); // в новом дереве другие номера файлов
+        marks_for.clear();
+        marks_later = {};
+        room.reset();
+        if (!city->disk->demo && options.smoke_seconds <= 0) {
+            dc::remember_place(settings, dc::utf8(tree().path(tree().root())));
+            dc::platform::save_settings(settings);
+        }
         screen = Screen::City;
         town_later = {};
         found_later = {};
@@ -365,23 +388,105 @@ struct View {
     void paint() {
         dc::CityModel& m = city->town.model;
         const std::int64_t now = std::time(nullptr);
-        dc::apply_paint(m, colors == Colors::Age      ? dc::paint_by_age(m, now)
+        dc::apply_paint(m, glowing()                   ? dc::paint_marked(m, tree(), marks)
+                           : colors == Colors::Age         ? dc::paint_by_age(m, now)
                            : colors == Colors::Growth ? dc::paint_by_growth(m, tree(), city->town.growth)
                                                       : dc::paint_by_type(m, now));
     }
-    void show_colors(Colors by) {
-        if (colors == by) return;
-        colors = by;
+    void repaint() {
         paint();
         dc::scene::set_city(model().boxes, model().clusters);
+        ++repaints;
+    }
+    void show_colors(Colors by) {
+        if (colors == by && !glowing()) return;
+        if (glowing()) settings.highlight = false;
+        colors = by;
+        remember_look();
+        repaint();
         hint.clear();
         refresh();
+    }
+    void show_marks() {
+        if (glowing()) return;
+        settings.highlight = true;
+        remember_look();
+        repaint();
+        refresh();
+    }
+    void next_colors() {
+        if (!glowing() && colors == Colors::Growth && !marks.empty()) return show_marks();
+        show_colors(glowing() ? Colors::Type : Colors((int(colors) + 1) % 3));
+    }
+    void remember_look() {
+        settings.colors = int(colors);
+        settings.labels = labels;
+        if (options.smoke_seconds <= 0) dc::platform::save_settings(settings);
+    }
+
+    // ---- Подсветка найденного ----
+
+    bool glowing() const { return settings.highlight && !marks.empty(); }
+
+    // Название списка, который сейчас на виду. Пусто, если подсвечивать нечего.
+    std::string shown_list() const {
+        if (!query.empty()) return "поиск";
+        if (!panels || !list_open) return {};
+        const std::string here = " " + std::to_string(city->town.root);
+        if (tab == Tab::Old) return "старые " + std::to_string(old_years) + here;
+        if (tab == Tab::Junk) return "кэш" + here;
+        if (tab == Tab::Types && type_open >= 0) return "тип " + std::to_string(type_open);
+        if (tab == Tab::Copies && copies && !copies->groups.empty())
+            return "копии " + std::to_string(copies->groups.size()) + " " + std::to_string(copies->extra());
+        return {};
+    }
+
+    // Список сменился: город подсвечивает новый. Поиск приносит отметки сам.
+    void follow_list() {
+        if (!city || screen != Screen::City || town_later.pending()) return;
+        std::string now = shown_list();
+        if (now == marks_for) return;
+        marks_for = std::move(now);
+        marks_later = {};
+        if (!query.empty()) return;
+        if (marks_for.empty()) return set_marks({});
+        std::vector<dc::NodeId> items;
+        if (tab == Tab::Copies)
+            for (const auto& g : copies->groups)
+                for (const auto& c : g.copies) items.push_back(c.node);
+        marks_later = dc::Later<std::vector<bool>>::run([disk = city->disk, folder = city->town.root, tab = tab, years = old_years,
+                                                         type = type_open, shown = std::move(items)] {
+            std::vector<dc::NodeId> items = shown;
+            const std::shared_lock lock(disk->guard);
+            const dc::Tree& t = disk->tree;
+            std::vector<bool> out(t.size());
+            if (tab == Tab::Types) {
+                for (dc::NodeId i = 1; i < t.size(); ++i) out[i] = !t[i].directory && t[i].type == dc::FileType(type);
+                return out;
+            }
+            if (tab != Tab::Copies) { // тот же отбор, что в списке, но без ограничения числа
+                dc::Overview all = dc::make_overview(t, folder, disk->system, std::time(nullptr), t.size());
+                if (tab == Tab::Old) items = std::move(all.old[years].best);
+                else for (const dc::Junk& j : all.junk) items.insert(items.end(), j.best.begin(), j.best.end());
+            }
+            for (const dc::NodeId id : items) out[id] = true;
+            dc::spread_marks(t, out);
+            return out;
+        });
+        poll();
+    }
+
+    void set_marks(std::vector<bool> next) {
+        if (std::find(next.begin(), next.end(), true) == next.end()) next.clear(); // гасить весь город незачем
+        const bool was = glowing();
+        marks = std::move(next);
+        if (was || glowing()) repaint();
     }
 
     // Отдаёт рендеру город из city->town. Камеру не трогает.
     void show_town() {
         const dc::CityModel& m = model();
-        if (colors != Colors::Type) paint();
+        if (colors != Colors::Type || glowing()) paint();
         dc::scene::set_city(m.boxes, m.clusters);
         effects.hidden = dc::kNoBox; // номера коробок теперь другие
         dc::scene::set_effects(effects);
@@ -496,6 +601,7 @@ struct View {
 
     void clear_search() {
         query.clear();
+        found_later = {}; // опоздавший ответ уже не нужен
         found = {};
         found_for.clear();
         ++query_field;
@@ -519,9 +625,12 @@ struct View {
         } else {
             stop_search = std::make_shared<std::atomic<bool>>(false);
             searching_for = query;
-            found_later = dc::Later<dc::Found>::run([disk = city->disk, text = dc::utf16(query), stop = stop_search] {
+            found_later = dc::Later<SearchResult>::run([disk = city->disk, text = dc::utf16(query), stop = stop_search] {
                 const std::shared_lock lock(disk->guard);
-                return dc::find(disk->tree, dc::parse_query(text, std::time(nullptr)), kFoundRows, stop.get());
+                SearchResult r;
+                r.found = dc::find(disk->tree, dc::parse_query(text, std::time(nullptr)), kFoundRows, stop.get(), &r.marks);
+                dc::spread_marks(disk->tree, r.marks);
+                return r;
             });
             poll();
         }
@@ -558,8 +667,18 @@ struct View {
     void show_tab(Tab t) {
         tab = t;
         type_open = -1;
+        if (t == Tab::Tips) ask_room();
         ui->set_scroll_offset("list", 0);
         refresh();
+    }
+
+    void ask_room() {
+        if (city->disk->demo) {
+            room = dc::platform::Room{256ull << 30, 21ull << 30, 6ull << 30};
+            return;
+        }
+        room_later = dc::Later<dc::platform::Room>::run([path = tree().path(tree().root())] { return dc::platform::room_of(path); });
+        poll();
     }
 
     void list_folders() {
@@ -594,10 +713,7 @@ struct View {
         }
         if (c.folder == city->town.root && !town_later.pending()) {
             city->town.growth = std::move(c.growth);
-            if (colors == Colors::Growth) {
-                paint();
-                dc::scene::set_city(model().boxes, model().clusters);
-            }
+            if (colors == Colors::Growth && !glowing()) repaint();
         } else build_town(town_later.pending() ? tree().root() : city->town.root);
         ui->set_scroll_offset("list", 0);
         refresh();
@@ -955,17 +1071,20 @@ struct View {
     void poll() {
         if (polling) return;
         polling = true;
-        const bool soon = town_later.pending() || found_later.pending() || check_later.pending() || move_later.pending() || compare_later.pending();
+        const bool soon = town_later.pending() || found_later.pending() || marks_later.pending() || check_later.pending() || move_later.pending() || compare_later.pending();
         ui->schedule_after(soon ? kPollSoon : kPoll, [this] {
             polling = false;
             if (!(wait_for_fall && falling))
                 if (auto t = town_later.take()) install(std::move(*t));
             if (auto f = found_later.take()) {
-                found = std::move(*f);
+                found = std::move(f->found);
                 found_for = searching_for;
+                set_marks(std::move(f->marks));
                 refresh();
                 go_to_first();
             }
+            if (auto m = marks_later.take()) set_marks(std::move(*m)), refresh();
+            if (auto r = room_later.take()) room = *r, refresh();
             if (auto t = save_later.take(); t && !t->empty()) tell(*t);
             if (auto c = compare_later.take()) compared(std::move(*c));
             if (auto c = check_later.take(); c && removal) {
@@ -1014,7 +1133,7 @@ struct View {
             if (loader || backdrop_later.pending() || drives_later.pending() || folder_later.pending() || town_later.pending() ||
                 found_later.pending() || check_later.pending() || move_later.pending() || shell_later.pending() ||
                 find_later.pending() || download_later.pending() || copies_later.pending() || sweep_later.pending() ||
-                compare_later.pending() || menu_later.pending() || save_later.pending())
+                compare_later.pending() || menu_later.pending() || save_later.pending() || marks_later.pending() || room_later.pending())
                 poll();
         });
     }
@@ -1206,6 +1325,7 @@ struct View {
 
     void toggle_labels() {
         labels = !labels;
+        remember_look();
         tags.clear();
         hint.clear();
         refresh();
@@ -1520,10 +1640,11 @@ struct View {
         const auto centre = hit_at(area.w / 2, area.h / 2);
         // На настоящем диске здесь системная папка: в ней копии не ищутся.
         const bool copies_ok = copies && copies->finished && copies->groups.empty() != city->disk->demo;
-        const bool ok = copies_ok && s.frames > 3 && s.uploads == (city->disk->demo ? 4 : 3) && s.boxes > 0 && centre && !surface->failed() &&
+        const std::uint64_t expected = city->disk->demo ? 4 : 3; // без перекрашиваний
+        const bool ok = copies_ok && s.frames > 3 && s.uploads >= expected && s.uploads <= expected + std::uint64_t(repaints) && repaints > 0 && s.boxes > 0 && centre && !surface->failed() &&
                         smoke_inside && smoke_found > 0 && smoke_selected && smoke_fell == city->disk->demo && city->town.root == tree().root();
-        std::fprintf(stderr, "smoke: frames=%llu uploads=%llu boxes=%u size=%ux%u pick=%d failed=%d\n",
-                     (unsigned long long)s.frames, (unsigned long long)s.uploads, s.boxes,
+        std::fprintf(stderr, "smoke: frames=%llu uploads=%llu repaints=%d boxes=%u size=%ux%u pick=%d failed=%d\n",
+                     (unsigned long long)s.frames, (unsigned long long)s.uploads, repaints, s.boxes,
                      s.pixel_width, s.pixel_height, int(centre.has_value()), int(surface->failed()));
         std::fprintf(stderr, "smoke: buildings=%zu files=%llu bytes=%llu denied=%llu\n",
                      model().city.buildings.size(), (unsigned long long)city->disk->scan.files,
@@ -1700,6 +1821,21 @@ struct View {
         return row;
     }
 
+    // Диски и так в списке выше.
+    std::vector<std::string> recent_places() const {
+        std::vector<std::string> out;
+        const std::size_t room_for = area.h < 760 ? 2 : 4;
+        for (const std::string& path : settings.recent)
+            if (out.size() < room_for && std::none_of(drives.begin(), drives.end(), [&](const auto& d) { return dc::same_path(d.root, dc::utf16(path)); }))
+                out.push_back(path);
+        return out;
+    }
+    void forget_place(const std::string& path) {
+        std::erase(settings.recent, path);
+        dc::platform::save_settings(settings);
+        refresh();
+    }
+
     Element start_card() {
         constexpr float kInner = kStartWidth - 34;
         Element c = card();
@@ -1713,11 +1849,28 @@ struct View {
         if (drives.empty() && drives_later.pending()) c.child(label("Ищу диски…", 13, kDim));
         Element list = div();
         list.flex_col().gap(8).w(px(kInner));
-        list.h(px(std::min(float(drives.size()) * 70 - 8, std::max(132.0f, area.h - 400))));
+        const auto recent = recent_places();
+        const float below = recent.empty() ? 0 : 30 + 36 * float(recent.size());
+        list.h(px(std::min(float(drives.size()) * 70 - 8, std::max(132.0f, area.h - 400 - below))));
         list.scroll_enabled(true).scroll_key("drives");
         list.scroll_options(ScrollOptions{.enabled = true, .mode = ScrollbarMode::Auto});
         for (const auto& d : drives) list.child(drive_row(d));
         if (!drives.empty()) c.child(list);
+        if (!recent.empty()) {
+            Element places = div();
+            places.flex_col().gap(4).w(px(kInner)).child(label("Недавние папки", 13, kDim));
+            for (const std::string& path : recent) {
+                Element r = strip(10);
+                r.w(px(kInner)).h(px(32)).pl(12).pr(6).shrink(0).rounded(9).cursor(Cursor::Hand).bg(rgba(0xA9B8FF, 12));
+                on_hover(r, [](Style& s) { s.bg = rgba(0xA9B8FF, 48); });
+                r.on_click([this, path] { open(std::make_unique<dc::Loader>(dc::utf16(path), skipped_paths())); });
+                const float wide = kInner - 18 - 16 - 28 - 20;
+                r.child(icon(icons::kFolder, 16, kCyan)).child(line(path_tail(path, 13, wide), 13, kText, wide));
+                r.child(small_button(icons::kClose, [this, path] { forget_place(path); }));
+                places.child(r);
+            }
+            c.child(places);
+        }
         Element row = strip();
         const bool choosing = folder_later.pending();
         row.child(button(icons::kFolderOpen, choosing ? "Окно выбора открыто…" : "Выбрать папку…", choosing ? Look::Quiet : Look::Main, [this] {
@@ -1984,6 +2137,7 @@ struct View {
         else if (tab == Tab::Big) add_items(list, city->town.largest, row);
         else if (tab == Tab::Old) add_old(list, row);
         else if (tab == Tab::Junk) add_junk(list, row);
+        else if (tab == Tab::Tips) add_tips(list, row);
         else if (tab == Tab::Copies) add_copies(list, row);
         else add_types(list, row);
         c.child(list);
@@ -1993,7 +2147,7 @@ struct View {
     Element tabs(float width) {
         const std::vector<std::pair<Tab, const char*>> rows[] = {
             {{Tab::Folders, "Папки"}, {Tab::Big, "Большие"}, {Tab::Old, "Старые"}, {Tab::Growth, "Рост"}},
-            {{Tab::Types, "Типы"}, {Tab::Junk, "Кэш"}, {Tab::Copies, "Копии"}}};
+            {{Tab::Tips, "Советы"}, {Tab::Types, "Типы"}, {Tab::Junk, "Кэш"}, {Tab::Copies, "Копии"}}};
         Element all = div();
         all.flex_col().gap(4);
         for (const auto& names : rows) {
@@ -2054,6 +2208,9 @@ struct View {
             if (!copies) return "Одинаковые файлы";
             if (copies->groups.empty()) return copies->finished ? "Одинаковых файлов нет" : "Поиск остановлен";
             return (copies->finished ? "Лишние копии занимают " : "Поиск остановлен. Пока нашлось лишнего ") + dc::human(copies->extra());
+        case Tab::Tips:
+            if (!room || room->total == 0) return "Где искать место";
+            return "Свободно " + dc::human(room->free) + " из " + dc::human(room->total);
         case Tab::Types:
             if (type_open >= 0)
                 return capital(dc::type_name(dc::FileType(type_open))) + ": " + amount(view.types[std::size_t(type_open)]);
@@ -2087,6 +2244,60 @@ struct View {
         Element e = label(wrapped(s, size, width - 28), size, color);
         e.w(px(width - 12)).px(6);
         list.child(e);
+    }
+
+    // С чего начать, если место кончается. Суммы пересекаются, поэтому их не складываем.
+    void add_tips(Element& list, float width) {
+        const auto tip = [&](const char* svg, std::uint32_t color, const std::string& name, const std::string& amount,
+                             const std::string& what, auto act) {
+            const float words = width - 24 - 36 - 12;
+            Element row = strip(12), column = div(), top = strip();
+            row.w(px(width)).px(12).py(10).shrink(0).rounded(13).cursor(Cursor::Hand);
+            row.bg(rgba(0xA9B8FF, 18)).border(1, rgba(0xA9B8FF, 26));
+            on_hover(row, [](Style& s) {
+                s.bg = rgba(0xA9B8FF, 48);
+                s.border_color = rgba(kCyan, 170);
+            });
+            row.on_click(act);
+            const float right = amount.empty() ? 0 : text_width(amount, 14) * 1.08f + 4;
+            top.child(strong(name, 14, kBright).w(px(words - right - 8)).ellipsis());
+            if (right > 0) top.child(strong(amount, 14, color).w(px(right)).text_align(TextAlign::End));
+            column.flex_col().gap(3).w(px(words)).child(top);
+            column.child(label(wrapped(what, 12, words - 4), 12, kDim).w(px(words)));
+            list.child(row.child(badge(svg, 36, color)).child(column));
+        };
+        const dc::Overview& view = city->town.overview;
+        if (room && room->total > 0) {
+            const float used = float(1 - double(room->free) / double(room->total));
+            const bool full = used > 0.9f;
+            list.child(div().px(6).py(4).child(meter(width - 12, 8, used, rgb(full ? 0xFFB03A : kCyan), rgb(full ? 0xFF5E86 : kViolet))));
+            if (full) add_text(list, "Места почти не осталось.", width, kWarn, 13);
+        }
+        if (room && room->bin > 0)
+            tip(icons::kTrash, kCyan, "Корзина", dc::human(room->bin), "Это место освободится, когда вы её очистите. Нажмите, чтобы открыть.",
+                [this] { city->disk->demo ? tell("Это выдуманный диск, корзины у него нет.") : open_trash(); });
+        std::uint64_t cache = 0;
+        for (const dc::Junk& j : view.junk)
+            if (j.kind != dc::JunkKind::Bin) cache += j.bytes;
+        if (cache > 0)
+            tip(icons::kClean, kCyan, "Кэш и временные файлы", dc::human(cache), "Программы создадут их заново. У каждого вида написано, как его убрать.",
+                [this] { show_tab(Tab::Junk); });
+        const bool here = copies && copies->folder == city->town.root && copies->finished;
+        if (!here || !copies->groups.empty())
+            tip(icons::kCopy, kViolet, "Одинаковые файлы", here ? dc::human(copies->extra()) : "",
+                here ? "Столько занимают лишние копии." : copies_later.pending() ? "Поиск ещё идёт." : "Ещё не искали: нужно прочитать файлы, это может быть долго.",
+                [this] { show_tab(Tab::Copies); });
+        if (view.old[0].files > 0)
+            tip(icons::kArchive, 0xFFB03A, "Не менялись больше года", dc::human(view.old[0].bytes),
+                dc::files_count(view.old[0].files) + ". Их можно перенести на другой диск.", [this] {
+                    old_years = 0;
+                    show_tab(Tab::Old);
+                });
+        const dc::Growth& g = city->town.growth;
+        if (g.known && g.now > g.before)
+            tip(icons::kUp, kPink, "Выросло с прошлого раза", signed_size(std::int64_t(g.now - g.before)), "Папки, в которых прибавилось больше всего.",
+                [this] { show_tab(Tab::Growth); });
+        add_text(list, "Одни и те же файлы могут попасть в несколько строк. Сама программа ничего не удаляет.", width);
     }
 
     void add_old(Element& list, float width) {
@@ -2340,6 +2551,9 @@ struct View {
             types.child(e.child(dot).child(label(name, 12, kText)));
         };
         if (!room) {
+        } else if (glowing()) {
+            item(query.empty() ? "файлы из списка справа" : "найденное", dc::kFoundColor);
+            item("остальное", dc::kDimColor);
         } else if (colors == Colors::Type) {
             for (int i = 0; i < dc::kFileTypeCount; ++i) {
                 const auto type = dc::FileType((i + 1) % dc::kFileTypeCount); // «прочее» последним
@@ -2380,14 +2594,15 @@ struct View {
                 for (const char* k : keys) caps.child(keycap(k));
                 c.child(row.child(caps).child(label(does, 13, kText)));
             }
-            if (colors == Colors::Type) c.child(label("Чем свежее файл, тем ярче здание.", 13, kDim));
+            if (colors == Colors::Type && !glowing()) c.child(label("Чем свежее файл, тем ярче здание.", 13, kDim));
             Element meter = label(status, 12, kDim);
             meter.key("status").w(px(400));
             c.child(meter);
         }
-        Element by = strip(10), modes = segments(252);
+        Element by = strip(10), modes = segments(marks.empty() ? 252.0f : 350.0f);
         const std::pair<Colors, const char*> all[] = {{Colors::Type, "Тип"}, {Colors::Age, "Возраст"}, {Colors::Growth, "Рост"}};
-        for (const auto& [mode, name] : all) modes.child(segment(name, colors == mode, [this, mode = mode] { show_colors(mode); }));
+        for (const auto& [mode, name] : all) modes.child(segment(name, !glowing() && colors == mode, [this, mode = mode] { show_colors(mode); }));
+        if (!marks.empty()) modes.child(segment(query.empty() ? "Список" : "Найденное", glowing(), [this] { show_marks(); }));
         c.child(by.child(label("Цвет зданий", 12, kDim)).child(modes));
         c.child(types);
         return c;
@@ -2748,7 +2963,7 @@ struct View {
         case kBackspace: go_up(); return true;
         case kDelete: ask_removal(); return true;
         case 'L': toggle_labels(); return true;
-        case 'C': show_colors(Colors((int(colors) + 1) % 3)); return true;
+        case 'C': next_colors(); return true;
         case kF5: rescan(); return true;
         default: break;
         }
@@ -2787,6 +3002,8 @@ struct View {
             });
             dress_up();
             if (options.smoke_seconds <= 0) settings = dc::platform::load_settings();
+            colors = Colors(settings.colors);
+            labels = settings.labels;
             start_updates();
             if (options.demo_files) open(std::make_unique<dc::Loader>(options.demo_files));
             else if (!options.path.empty()) open(std::make_unique<dc::Loader>(options.path, skipped_paths()));

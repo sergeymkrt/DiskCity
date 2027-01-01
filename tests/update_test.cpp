@@ -22,8 +22,17 @@ int main() {
     check(!parse_update("version=0.0.45\nsize=99999999999\nsha256=" + hash), "too big");
 
     check(parse_settings("").auto_update && parse_settings("auto_update=0\n").explorer_menu, "updates are on by default");
-    const Settings s = parse_settings(format_settings({false, false, "0.0.45", {"D:\\Архив = старое", "/a\nskip=/b", "C:\\x"}}));
+    const Settings s = parse_settings(format_settings({false, false, "0.0.45", {"D:\\Архив = старое", "/a\nskip=/b", "C:\\x"}, {}}));
     check(!s.auto_update && !s.explorer_menu && s.tried == "0.0.45", "settings survive a round trip");
     check(s.skip == std::vector<std::string>{"D:\\Архив = старое", "C:\\x"}, "skipped folders survive too");
+    Settings look;
+    look.colors = 2, look.highlight = false, look.labels = false;
+    for (int i = 0; i < 12; ++i) remember_place(look, "C:\\" + std::to_string(i));
+    remember_place(look, "C:\\8");
+    const Settings again = parse_settings(format_settings(look));
+    check(again.colors == 2 && !again.highlight && !again.labels, "the look is remembered");
+    check(again.recent.size() == kRecentPlaces && again.recent[0] == "C:\\8" && again.recent[1] == "C:\\11" && again.recent[7] == "C:\\4",
+          "recent places: the last one first, no repeats");
+    check(parse_settings("colors=7\n").colors == 0 && parse_settings("").highlight, "odd values fall back");
     return failures ? 1 : 0;
 }

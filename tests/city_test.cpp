@@ -4,6 +4,7 @@
 
 #include <diskcity/city_model.hpp>
 #include <diskcity/lod.hpp>
+#include <diskcity/search.hpp>
 #include <diskcity/text.hpp>
 
 #include <chrono>
@@ -79,6 +80,27 @@ void paints() {
     check(rgb(g) == kGrewColor && rgb(g + 1) == kGrewColor && glow(g + 1) > glow(g), "files of the grown folder, recent ones brighter");
     check(rgb(x) == kPlainColor && rgb(s) == kPlainColor && rgb(a + 3) == kPlainColor, "the rest stays grey");
     check(rgb(z) == kNewColor && rgb(f + 1) == kNewColor, "new folder as a whole");
+    std::vector<bool> marks(t.size());
+    marks[a] = marks[s] = true;
+    spread_marks(t, marks);
+    apply_paint(m, paint_marked(m, t, marks));
+    check(rgb(g) == kFoundColor && rgb(x) == kFoundColor && rgb(s) == kFoundColor, "marked folder glows with all it has");
+    check(rgb(z) == kDimColor && rgb(a + 3) == kDimColor && glow(g) > glow(z), "the rest goes dark");
+    {
+        LayoutOptions few;
+        few.max_buildings = 3; // остальное попадает в «ещё N файлов»
+        CityModel small = make_city_model(build_city(t, 0, few), kNow);
+        std::vector<bool> one(t.size());
+        one[z] = true;
+        const auto paint = paint_marked(small, t, one);
+        const auto b = small.building_of(small.locate(t, z).box);
+        std::size_t lit = 0;
+        for (const Paint& p : paint) lit += p.color != kDimColor;
+        check(b != CityModel::kNone && small.city.buildings[b].group && lit == 1 && paint[b].color != kDimColor && paint[b].glow < 0.95f,
+              "only the building that holds a marked small file is lit, and partly");
+        t.remove_file(z);
+        check(paint_marked(small, t, one)[b].color == kDimColor, "a removed file does not glow");
+    }
     apply_paint(m, paint_by_type(m, kNow));
     bool back = true;
     for (std::size_t i = 0; i < typed.size(); ++i) back &= typed[i].color == m.boxes[i].color;

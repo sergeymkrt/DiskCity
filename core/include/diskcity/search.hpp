@@ -50,7 +50,12 @@ std::u16string with_filter(std::u16string_view query, Filter f, std::u16string_v
 bool matches_mask(std::u16string_view name, std::u16string_view mask);
 
 // Папки находятся только по имени и размеру: дата и вид есть лишь у файлов.
-Found find(const Tree& tree, const Query& query, std::size_t limit, const std::atomic<bool>* stop = nullptr);
+// marks: сюда по номеру узла попадает всё найденное, а не только limit самых больших.
+Found find(const Tree& tree, const Query& query, std::size_t limit, const std::atomic<bool>* stop = nullptr,
+           std::vector<bool>* marks = nullptr);
+
+// Отметка папки переходит на всё, что внутри.
+void spread_marks(const Tree& tree, std::vector<bool>& marks);
 
 // Имя должно содержать каждое слово запроса. Регистр и «ё» не важны.
 // stop прерывает поиск, результат тогда неполный.

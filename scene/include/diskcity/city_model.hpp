@@ -50,11 +50,14 @@ void apply_paint(CityModel& m, const std::vector<Paint>& buildings);
 std::vector<Paint> paint_by_type(const CityModel& m, std::int64_t now); // такой город сразу после постройки
 std::vector<Paint> paint_by_age(const CityModel& m, std::int64_t now);
 std::vector<Paint> paint_by_growth(const CityModel& m, const Tree& tree, const Growth& growth);
+// marks: отмеченные файлы по номеру узла. Здание «ещё N файлов» тем ярче, чем больше их доля в нём.
+std::vector<Paint> paint_marked(const CityModel& m, const Tree& tree, const std::vector<bool>& marks);
 
 // До месяца, до года, до трёх лет, старше. -1: даты нет.
 int age_group(std::int64_t mtime, std::int64_t now);
 inline constexpr std::uint32_t kAgeColors[4] = {0x5fe3ff, 0x6f8cff, 0xc06bff, 0xff7a3d};
 inline constexpr std::uint32_t kPlainColor = 0x5a6388, kGrewColor = 0xffb03a, kNewColor = 0xff5aa9, kShrankColor = 0x4fe39a;
+inline constexpr std::uint32_t kFoundColor = 0x5ff2ff, kDimColor = 0x3c4464;
 
 // 0xRRGGBB, для подписей в окне.
 std::uint32_t type_color(FileType type);
