@@ -1,123 +1,161 @@
+<div align="center">
+
+<img src="app/assets/logo.png" width="120" alt="DiskCity logo">
+
 # DiskCity
 
-Содержимое диска в виде ночного 3D-города. Windows 10/11 и Linux, C++20, [BambouI](https://github.com/Scrakk-Team/bamboui).
+**Your disk as a neon 3D city. Find what takes up space and clear it out.**
 
-Программа сканирует диск или папку, показывает её ночным неоновым городом, ищет файлы и удаляет ненужные в корзину. Чем свежее файл, тем больше светится окон; давно не изменявшиеся здания стоят тёмными, в потёках.
+[![Latest release](https://img.shields.io/github/v/release/sergeymkrt/diskcity?label=release&color=ff4fa3)](https://github.com/sergeymkrt/diskcity/releases/latest)
+[![Build](https://github.com/sergeymkrt/diskcity/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/sergeymkrt/diskcity/actions/workflows/build.yml)
+![Windows 10/11 and Linux](https://img.shields.io/badge/Windows%2010%2F11-and%20Linux-8f7bff)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-5ad8ff)
 
-## Как запустить
+[Download](#download) · [Features](#features) · [Controls](#controls) · [Safety](#safety) · [Build](#building-from-source)
 
-В [последнем релизе](https://github.com/sergeymkrt/DiskCity/releases/latest) для Windows два варианта:
+</div>
 
-- `DiskCity-windows-x64-setup.exe`: установщик. Ставит программу только для текущего пользователя, права администратора не нужны. Дальше она обновляется сама.
-- `DiskCity-windows-x64-portable.zip`: без установки. Распакуй и запусти `DiskCity.exe`. Сама не обновляется.
+![A whole disk shown as a night city, with the folder table on the right](docs/images/city.jpg)
 
-У программы нет платной подписи, поэтому при первом запуске Windows может показать синее окно SmartScreen: «Подробнее», затем «Выполнить в любом случае».
+DiskCity scans a drive or a folder and builds a night city out of it:
 
-Для Linux там же лежит `DiskCity-linux-x64.tar.gz`: `tar xzf DiskCity-linux-x64.tar.gz && ./DiskCity/DiskCity`. Нужны x86-64, система не старше Ubuntu 24.04, Debian 13 или Fedora 39 (glibc 2.38), рабочий стол X11 или Wayland с XWayland и драйвер Vulkan. Окно выбора папки открывают zenity или kdialog. Главная платформа всё равно Windows, Linux идёт вторым.
+- **A folder is a district**, and the folders inside it are its blocks.
+- **A file is a building.** Its volume is exactly proportional to the file size.
+- **Color is the file type**: video, games, archives, code, pictures, everything else.
+- **Lit windows mean a fresh file.** Buildings that have not changed for years stand dark and weathered.
 
-Релиз выходит сам после каждого мерджа в `master`, если сборка и пробный запуск прошли. Сборки веток лежат на вкладке [Actions](https://github.com/sergeymkrt/DiskCity/actions).
+Tiny files are grouped into one building. When you delete something, its plot stays empty and the rest of the city does not move.
 
-- Левая кнопка мыши: сдвиг. Правая или средняя: вращение. Щелчок правой по зданию, району или строке списка открывает меню: войти, подлететь, показать в проводнике, скопировать путь, в корзину. Колесо: зум к точке под курсором.
-- WASD или стрелки: движение, с Shift быстрее. Q и E: поворот.
-- Наведение: имя и размер. Щелчок: карточка файла или папки. Двойной щелчок по зданию: полёт к нему, по району или зданию «Ещё N файлов»: вход в эту папку. В папку файла ведёт кнопка на его карточке.
-- Сверху слева путь до текущей папки, щелчок поднимает на этот уровень. Backspace: на уровень вверх. Стрелки в той же карточке, Alt+← и Alt+→ или боковые кнопки мыши: назад и вперёд по папкам, где уже были.
-- Над районами подписаны папки и их размер, вблизи вместо внешних папок подписаны вложенные. Название работает как сам район. L или кнопка с ярлычком убирает и возвращает названия.
-- В поиске стрелки ↑ и ↓ выбирают строку, Enter ведёт к ней.
-- Ctrl+F: поиск во всём диске. Можно несколько слов, регистр и «ё» не важны, Enter ведёт к первому найденному. Вместе со словами работают условия, готовые лежат под кнопкой справа в поле:
-  - размер: `> 1 ГБ`, `<500мб`; без единицы это мегабайты;
-  - дата изменения: `старше года`, `старше 3 лет`, `новее 10 дней`;
-  - вид: `тип:видео`, `тип:игры`, `тип:архивы`, `тип:код`, `тип:фото`, `тип:прочее`;
-  - маска для имени целиком: `*.mp4` или `*.mp4;*.mkv`.
-- Под поиском семь вкладок про текущую папку, щелчок по строке ведёт к зданию:
-  - «Папки»: таблица с размером, долей и числом файлов. Стрелка раскрывает папку, щелчок по заголовку сортирует.
-  - «Большие»: 20 самых больших файлов.
-  - «Старые»: не менялись год, 2 года или 5 лет, сначала большие.
-  - «Рост»: какие папки стали больше или меньше с прошлого сканирования этого же места. Можно выбрать, с каким из прошлых сравнить.
-  - «Кэш»: временные папки, кэш браузеров и программ, остатки обновлений, установщики в «Загрузках». Рядом написано, чем это чистить.
-  - «Копии»: одинаковые файлы. Ищет только по кнопке.
-  - «Типы»: сколько занимают видео, архивы, игры и остальное; щелчок показывает файлы этого типа.
-- «Цвет зданий» внизу справа или клавиша C: что означает цвет. «Тип»: вид файла. «Возраст»: когда файл меняли, самые старые оранжевые. «Рост»: что выросло, появилось и уменьшилось с прошлого сканирования, остальное серое.
-- Delete: удалить выбранный файл в корзину, сначала программа спросит.
-- F5: просканировать всё заново. Ctrl+F5 или «Обновить эту папку» в меню по правой кнопке: только одну папку, остальной диск остаётся как был.
-- «Не сканировать» в том же меню: программа больше не заходит в эту папку и не считает её. На диске ничего не меняется. Список и возврат в настройках.
-- Стрелка вниз над списком сохраняет в CSV всё найденное поиском или все папки внутри текущей. Файл открывается в Excel.
-- Tab: спрятать или вернуть панели. F1: подсказка по управлению и счётчик кадров.
-- Home: общий вид. Esc: отменить сканирование, закрыть вопрос или снять выбор.
-- «Сканировать в DiskCity» в меню Проводника у папок и дисков. Есть только у установленной версии, выключается в настройках. В Windows 11 пункт спрятан за «Показать дополнительные параметры».
-- `DiskCityScan.exe` (только Windows): сканирует диск или папку и открывает план города в браузере. Только читает списки файлов.
-- `bench-no-vsync.cmd` (в Linux `bench-no-vsync.sh`): замер на выдуманном диске в миллион файлов, без ограничения частотой монитора.
-- Журнал: `%LOCALAPPDATA%\DiskCity\log.txt`, в Linux `~/.local/state/DiskCity/log.txt`, а при запуске из терминала сообщения идут в него.
+> [!NOTE]
+> The interface is in Russian only for now. Button names below are given in English with the Russian label next to them where it helps. The screenshots show the built-in demo disk with made-up files.
 
-## Обновление
+## Download
 
-- Обновляется только установленная версия для Windows. При запуске и потом раз в 6 часов она читает `update.txt` последнего релиза на GitHub, а если вышла новая версия, скачивает установщик.
-- Новая версия ставится тихо, когда закрываешь окно, или сразу по кнопке «Обновить сейчас». Тогда программа откроется снова сама.
-- Выключить можно в настройках. С выключенной настройкой программа не ходит в сеть, пока не нажмёшь «Проверить обновления».
-- Версия без установки и версия для Linux в сеть не ходят совсем.
-- Кроме самого запроса к GitHub ничего не отправляется. Перед запуском установщик сверяется с размером и SHA-256 из `update.txt`. Это защищает от повреждённой загрузки, а не от взлома самого репозитория: для этого нужна платная подпись.
-- Если обновление не установилось, сама программа ту же версию больше не пробует, только по кнопке. Журнал установщика: `%LOCALAPPDATA%\DiskCity\update\setup.log`.
+Get the files from the [latest release](https://github.com/sergeymkrt/diskcity/releases/latest).
 
-## Устройство
+| System | File | Notes |
+| --- | --- | --- |
+| Windows 10/11 | `DiskCity-windows-x64-setup.exe` | Installs for the current user, no administrator rights. Updates itself. |
+| Windows 10/11 | `DiskCity-windows-x64-portable.zip` | Unpack and run `DiskCity.exe`. Does not update itself. |
+| Linux x86-64 | `DiskCity-linux-x64.tar.gz` | Unpack and run `DiskCity/DiskCity`. Cannot delete files yet. |
 
-- `core/`: сканер, дерево, раскладка, поиск, таблица папок, сравнение сканирований, старые файлы и кэш, одинаковые файлы, правила удаления. Не зависит от BambouI.
-- `scan_tool/`: проверочная программа `DiskCityScan.exe`.
-- `scene/`: модель города, камера, выбор здания лучом (BVH), отбор видимого. Всё это без видеокарты и покрыто тестами. Сам рендер в отдельной `diskcity_scene.dll`: приложение видит только `scene.hpp`, поэтому его можно заменить.
-- `app/`: окно, загрузка в фоне, управление. Цвета, кнопки и карточки собраны в `widgets.hpp`, значки в `icons.hpp`. В `assets/` шрифты заголовков (Unbounded, Inter) и рисунок программы: папка лежит рядом с `DiskCity.exe`, без неё всё работает, но выглядит проще.
-- `tests/`: тесты. Без BambouI их часть собирается так: `cmake -S . -B build -DDISKCITY_CORE_ONLY=ON`.
-- `third_party/bamboui/`: зафиксированный коммит и патчи.
-- `installer/`: установщик (Inno Setup, уже есть на сборочной машине GitHub).
-- `tools/`: сборка BambouI, упаковка, установщик, пробный запуск, проверка обновления.
+**Windows:** the program has no paid code signature, so SmartScreen may show a blue window on the first start. Choose "More info", then "Run anyway".
 
-## Как рисуется кадр
+**Linux:** you need glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39), X11 or XWayland, and a Vulkan driver. The folder picker uses zenity or kdialog. Windows is the main platform. The Linux build has only been tested automatically, on a virtual display with a software GPU.
 
-1. Город, обломки и небо рисуются в свою текстуру со сглаживанием 4x. В альфе лежит сила свечения.
-2. Из светящихся мест в пять уменьшений получается ореол.
-3. Город и ореол складываются в кадр окна.
+## Features
 
-В шейдерах (`scene/src/shaders.hpp`) нет времени: картинка зависит от камеры и хода анимаций. Когда анимация закончилась и камера стоит, кадры не рисуются. Разрушение здания запускается только после того, как файл действительно оказался в корзине.
+### Look around
 
-## Как считает сканер
+Fly over the city, hover a building for its name and size, click it for details. Double-click a district to go inside. Folder names and sizes float above the districts.
 
-- При сканировании файлы не открываются, только перечисляются папки. Ссылки, junction и точки монтирования пропускаются.
-- Файл, который есть только в облаке, занимает 0 байт. Сжатые и разреженные файлы считаются по месту на диске.
-- Часть своих программ Windows сжимает незаметно (compact /exe). Они считаются полным размером, как в Проводнике: чтобы узнать точное место, пришлось бы открывать каждый файл.
-- Папки из списка «Не сканировать» не открываются. Если выбрать такую папку для сканирования саму, она сканируется. Список лежит в `settings.txt` рядом с журналом.
-- В Linux не заходим на другие диски и в `/proc`, `/sys` внутри выбранной папки: каждый диск выбирается отдельно.
-- Жёсткие ссылки считаются каждая отдельно, как в Проводнике, поэтому папка Windows выглядит больше, чем занимает.
-- Объём здания точно пропорционален размеру. После удаления участок пустеет, остальные здания не двигаются.
+![The largest file selected, with its card in the lower left corner](docs/images/file.jpg)
 
-## Как считает рост
+### Find what takes up space
 
-- После сканирования размеры папок от 1 МБ сохраняются в `%LOCALAPPDATA%\DiskCity\scans` (в Linux `~/.local/state/DiskCity/scans`). Там только имена папок и размеры, файл никуда не отправляется. При удалении установленной программы они стираются.
-- Обновление одной папки снимок не сохраняет: диск в нём был бы снят в разное время. Папки, которые не сканируются, не сравниваются.
-- Для каждого места хранится до четырёх снимков: два последних, самый первый и один между ними. По умолчанию сравнение идёт с последним, которому больше 12 часов.
-- Каждое изменение относится к одной папке, самой глубокой, где набралось 10 МБ (в небольших папках порог ниже). Мелочь складывается в папке выше. Папки, которые не удалось прочитать тогда или сейчас, не сравниваются.
+The panel on the right has seven tabs about the current folder. Clicking a row takes you to its building.
 
-## Как ищет лишнее
+| Tab | What it shows |
+| --- | --- |
+| Folders (Папки) | Size, share and number of files for each folder, sortable and expandable |
+| Largest (Большие) | The 20 largest files |
+| Old (Старые) | Files unchanged for 1, 2 or 5 years, largest first |
+| Growth (Рост) | Folders that grew or shrank since an earlier scan |
+| Types (Типы) | How much space each file type takes |
+| Cache (Кэш) | Temporary folders, browser and app caches, update leftovers, old installers |
+| Duplicates (Копии) | Files that match byte for byte. Searches only when you ask |
 
-- Одинаковыми считаются только файлы, совпавшие байт в байт. Сравниваются файлы от 1 МБ с одинаковым размером, только на чтение и только по кнопке. Жёсткие ссылки копиями не считаются.
-- Файлы, которые есть только в облаке, не открываются, поэтому OneDrive ничего не скачивает.
-- В системных папках, играх и корзине копии и старые файлы не ищутся.
-- Перед удалением копии программа проверяет, что другая такая же ещё на месте, и показывает, где она.
-- Кэш узнаётся по известным местам (`core/src/overview.cpp`). Папка пользователя с именем Cache кэшем не считается.
-- «Очистить…» перемещает кэш одного вида в корзину после одного вопроса со всеми папками и размером. Сами папки остаются. Занятые файлы, ссылки, облачные файлы и пути длиннее 259 знаков не трогаются, во временных папках остаётся и то, что моложе суток. Если корзина заполнилась, очистка останавливается.
-- Кэш внутри Windows, Program Files и ProgramData, установщики, недокачанное и остатки обновлений так не чистятся.
+Search results and the folder table can be saved as CSV for Excel.
 
-## Как удаляет
+### Recolor the city
 
-- Пока только в Windows. В Linux кнопки удаления нет.
-- Только в корзину и после вопроса с полным путём и размером. По одному файлу; целыми папками уходит только кэш. Права администратора не запрашиваются.
-- В Windows, Program Files, ProgramData и прямо в корне системного диска удаление заблокировано. Сравнивается настоящий путь, поэтому ссылки, `subst` и короткие имена запрет не обходят.
-- Если файл не поместился бы в корзину или у диска её нет, он не удаляется, и программа объясняет почему. Windows, когда корзине тесно, молча стирает из неё старые файлы, поэтому такой случай тоже считается отказом.
-- Перед удалением файл проверяется ещё раз: если он изменился или его подменили, он остаётся. После удаления программа убеждается, что файл действительно в корзине.
-- Не удаляются файлы, которые есть только в облаке, ссылки, пути от 260 знаков (Windows молча стёрла бы такой файл мимо корзины) и имена, которые Проводник понял бы неправильно.
+Press <kbd>C</kbd> to color buildings by type, by age, or by what has changed since an earlier scan.
 
-## Что узнали про BambouI
+| By age: orange has not changed for over 3 years | By growth: what grew, appeared or shrank |
+| --- | --- |
+| ![City colored by file age](docs/images/age.jpg) | ![City colored by growth](docs/images/growth.jpg) |
 
-- `Scene3D` каждый кадр заново отправляет все объекты и не замечает движения камеры, поэтому город рисуется через `NativeSurface` в режиме `GPU_COMMANDS`.
-- Этому режиму не хватает буфера глубины, сглаживания и рисования в свои текстуры. Всё это добавляет `patches/0001-native-surface-targets.patch`.
-- Обновление подписи через `Signal` в том же кадре, что и движение сцены, теряет кадр сцены. Вместо него `set_paint_update`.
-- Если перестроить панели и не перерисовать город, новая карточка появляется кусками. Поэтому `request_repaint` всегда идёт вместе с `request_invalidate` сцены.
-- Карточка без своего `on_hover_move` пропускает наведение в город под ней.
-- `focusable(true)` будит окно дважды в секунду, поэтому перетаскивание сделано через `on_drag_xy`.
-- BambouI умеет скачивать шрифты из сети через OpenSSL. `patches/0002-no-openssl.patch` убирает этот код и две лишние DLL.
+### Search with filters
+
+Press <kbd>Ctrl</kbd>+<kbd>F</kbd> and combine words with filters. Age and type filters are typed in Russian, and the button inside the search field offers ready-made ones.
+
+| You type | It finds |
+| --- | --- |
+| `*.mp4;*.mkv` | Names matching either mask |
+| `> 1 GB` or `<500mb` | Files larger than 1 GB, or smaller than 500 MB |
+| `старше года` | Files not changed for over a year |
+| `новее 10 дней` | Files changed in the last 10 days |
+| `тип:видео` | Videos. Also `игры` (games), `архивы` (archives), `код` (code), `фото` (pictures), `прочее` (other) |
+
+### Keep it up to date
+
+- Rescan everything, or only one folder.
+- Exclude folders from scanning. Nothing on the disk changes.
+- Start a scan from the Explorer right-click menu (installed version only). On Windows 11 it is under "Show more options".
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Pan | Left mouse button, or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrow keys (<kbd>Shift</kbd> is faster) |
+| Rotate | Right or middle mouse button, or <kbd>Q</kbd> / <kbd>E</kbd> |
+| Zoom to the cursor | Mouse wheel |
+| Show details | Click |
+| Fly to a building, enter a district | Double-click |
+| Open the menu | Right-click |
+| Go up one level | <kbd>Backspace</kbd> |
+| Back and forward | <kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>Alt</kbd>+<kbd>→</kbd>, or the side mouse buttons |
+| See the whole city | <kbd>Home</kbd> |
+| Search | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
+| Change building colors | <kbd>C</kbd> |
+| Show or hide folder names | <kbd>L</kbd> |
+| Show or hide panels | <kbd>Tab</kbd> |
+| Rescan everything, or this folder | <kbd>F5</kbd>, or <kbd>Ctrl</kbd>+<kbd>F5</kbd> |
+| Move the selected file to the Recycle Bin | <kbd>Delete</kbd> (asks first) |
+| Cancel a scan, close a dialog, clear the selection | <kbd>Esc</kbd> |
+| Help and frame counter | <kbd>F1</kbd> |
+
+## Safety
+
+- **Files only go to the Recycle Bin**, after a question that shows the full path and size. If a file does not fit there, or the drive has no Recycle Bin, DiskCity leaves it alone and says why.
+- **One file at a time.** The only exception is a known cache, which can be cleaned as a whole after one question listing its folders and size.
+- **System locations are locked.** Nothing can be deleted from Windows, Program Files, ProgramData or the root of the system drive.
+- **No administrator rights.** Folders that cannot be read are skipped and counted.
+- **Scanning does not open your files.** Links and junctions are not followed, and OneDrive files that exist only in the cloud are not downloaded. Only the duplicate search reads file contents.
+- **No telemetry.** The installed version contacts GitHub to check for updates, which you can turn off in the settings. The portable and Linux versions never go online.
+
+The exact rules are in [How DiskCity works](docs/how-it-works.md).
+
+## Building from source
+
+DiskCity is written in C++20 on top of [BambouI](https://github.com/Scrakk-Team/bamboui), pinned to one commit with two small patches. [GitHub Actions](.github/workflows/build.yml) builds and tests it on Windows and Linux. Every merge into `master` that passes becomes a release.
+
+The scanner, layout, search, deletion rules and camera math build and test without BambouI or a GPU:
+
+```sh
+cmake -S . -B build -DDISKCITY_CORE_ONLY=ON
+cmake --build build
+ctest --test-dir build
+```
+
+For the full app on Linux, install the packages listed in the [workflow](.github/workflows/build.yml), then:
+
+```sh
+tools/build-bamboui.sh "$PWD/out/bamboui"
+cmake -S . -B out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAMBOUI_DIR="$PWD/out/bamboui"
+cmake --build out/build
+```
+
+On Windows, follow the `windows` job in the same file. It also needs Visual Studio and vcpkg.
+
+To try the app without scanning anything, run it with `--demo 50000` for a made-up disk of 50,000 files.
+
+| Folder | What is inside |
+| --- | --- |
+| `core/` | Scanner, file tree, layout, search, history, duplicates, deletion rules. Does not depend on BambouI |
+| `scene/` | City model, camera, picking and the renderer |
+| `app/` | Window, panels and background loading |
+| `tests/` | Tests |
+| `scan_tool/` | `DiskCityScan.exe`, which opens a flat plan of the city in the browser (Windows only) |
+| `installer/`, `tools/` | Installer, packaging and CI scripts |
+| `third_party/bamboui/` | Pinned commit and patches |
