@@ -47,6 +47,11 @@ std::string no_folder_dialog();
 
 std::u16string normalize_path(const std::u16string& typed);
 std::uint64_t used_bytes(const std::u16string& root);
+// Сколько места на диске, где лежит папка, и сколько занимает его корзина. 0: неизвестно.
+struct Room {
+    std::uint64_t total = 0, free = 0, bin = 0;
+};
+Room room_of(const std::u16string& path); // из фонового потока
 std::shared_ptr<DirectoryReader> disk_reader();
 std::shared_ptr<FileReader> file_reader();    // содержимое, для поиска одинаковых файлов
 std::vector<std::u16string> system_folders(); // здесь лишнего не ищем; из фонового потока

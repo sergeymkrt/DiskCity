@@ -53,7 +53,7 @@ Fly over the city, hover a building for its name and size, click it for details.
 
 ### Find what takes up space
 
-The panel on the right has seven tabs about the current folder. Clicking a row takes you to its building.
+The panel on the right has eight tabs about the current folder. Clicking a row takes you to its building.
 
 | Tab | What it shows |
 | --- | --- |
@@ -61,6 +61,7 @@ The panel on the right has seven tabs about the current folder. Clicking a row t
 | Largest (Большие) | The 20 largest files |
 | Old (Старые) | Files unchanged for 1, 2 or 5 years, largest first |
 | Growth (Рост) | Folders that grew or shrank since an earlier scan |
+| Tips (Советы) | Free disk space and where to look for more: Recycle Bin, cache, duplicates, old files, growth |
 | Types (Типы) | How much space each file type takes |
 | Cache (Кэш) | Temporary folders, browser and app caches, update leftovers, old installers |
 | Duplicates (Копии) | Files that match byte for byte. Searches only when you ask |
@@ -87,10 +88,15 @@ Press <kbd>Ctrl</kbd>+<kbd>F</kbd> and combine words with filters. Age and type 
 | `новее 10 дней` | Files changed in the last 10 days |
 | `тип:видео` | Videos. Also `игры` (games), `архивы` (archives), `код` (code), `фото` (pictures), `прочее` (other) |
 
+What you find glows in the city and everything else goes dark. The Old, Cache and Duplicates lists light up the same way. Press <kbd>C</kbd> to switch back to the usual colors.
+
+![Archives found with *.zip glowing in a dark city](docs/images/found.jpg)
+
 ### Keep it up to date
 
 - Rescan everything, or only one folder.
 - Exclude folders from scanning. Nothing on the disk changes.
+- Reopen recent folders from the start screen. Building colors, highlighting and folder names stay as you left them.
 - Start a scan from the Explorer right-click menu (installed version only). On Windows 11 it is under "Show more options".
 
 ## Controls

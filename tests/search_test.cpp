@@ -102,6 +102,10 @@ int main() {
     bool same = best.size() == 20;
     for (std::size_t i = 0; same && i < 20; ++i) same = big[best[i]].size == sizes[i];
     check(same, "20 largest of a million are right");
+    std::vector<bool> marks;
+    const auto few = find(big, parse_query(u"файл", 0), 5, nullptr, &marks);
+    check(few.best.size() == 5 && std::uint64_t(std::count(marks.begin(), marks.end(), true)) == few.files + few.folders,
+          "everything found is marked, not only the largest");
     const std::atomic<bool> stop{true};
     check(find_by_name(big, u"файл", 50, &stop).files < 5000, "search stops when asked");
 

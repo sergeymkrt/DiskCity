@@ -228,6 +228,11 @@ fs::path choose_save_file(const std::u16string& suggested) {
 
 std::u16string normalize_path(const std::u16string& typed) { return normalize_linux_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_mount(root); }
+Room room_of(const std::u16string& path) {
+    struct statvfs s{};
+    if (::statvfs(to_native(path).c_str(), &s) != 0) return {};
+    return {std::uint64_t(s.f_blocks) * s.f_frsize, std::uint64_t(s.f_bavail) * s.f_frsize, 0};
+}
 std::shared_ptr<DirectoryReader> disk_reader() { return make_linux_reader(); }
 std::shared_ptr<FileReader> file_reader() { return make_linux_file_reader(); }
 std::vector<std::u16string> system_folders() {

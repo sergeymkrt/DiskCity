@@ -185,8 +185,10 @@ bool matches_mask(std::u16string_view name, std::u16string_view mask) {
     return m == mask.size();
 }
 
-Found find(const Tree& tree, const Query& query, std::size_t limit, const std::atomic<bool>* stop) {
+Found find(const Tree& tree, const Query& query, std::size_t limit, const std::atomic<bool>* stop,
+           std::vector<bool>* marks) {
     Found out;
+    if (marks) marks->assign(tree.size(), false);
     if (query.empty() || limit == 0) return out;
     const bool by_name = !query.words.empty() || !query.masks.empty();
     const bool by_date = query.changed_after != INT64_MIN || query.changed_before != INT64_MAX;
@@ -213,6 +215,7 @@ Found find(const Tree& tree, const Query& query, std::size_t limit, const std::a
         // Без даты файл не старый и не новый.
         if (by_date && (n.mtime <= 0 || n.mtime < query.changed_after || n.mtime > query.changed_before)) continue;
         if (by_name && !named(i)) continue;
+        if (marks) (*marks)[i] = true;
         if (n.directory) {
             ++out.folders;
         } else {
@@ -229,6 +232,12 @@ Found find(const Tree& tree, const Query& query, std::size_t limit, const std::a
     }
     std::sort_heap(out.best.begin(), out.best.end(), bigger);
     return out;
+}
+
+void spread_marks(const Tree& tree, std::vector<bool>& marks) {
+    marks.resize(tree.size());
+    for (NodeId i = 1; i < tree.size(); ++i) // родитель всегда раньше
+        if (marks[tree[i].parent]) marks[i] = true;
 }
 
 Found find_by_name(const Tree& tree, std::u16string_view query, std::size_t limit, const std::atomic<bool>* stop) {

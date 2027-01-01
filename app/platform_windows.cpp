@@ -219,6 +219,19 @@ fs::path choose_save_file(const std::u16string& suggested) {
 
 std::u16string normalize_path(const std::u16string& typed) { return normalize_root(typed); }
 std::uint64_t used_bytes(const std::u16string& root) { return used_bytes_of_drive(root); }
+Room room_of(const std::u16string& path) {
+    SetThreadErrorMode(SEM_FAILCRITICALERRORS, nullptr);
+    Room r;
+    wchar_t root[1024];
+    if (!GetVolumePathNameW(reinterpret_cast<const wchar_t*>(path.c_str()), root, DWORD(std::size(root)))) return r;
+    ULARGE_INTEGER total{}, free{};
+    if (GetDiskFreeSpaceExW(root, &free, &total, nullptr)) r.total = total.QuadPart, r.free = free.QuadPart;
+    if (GetDriveTypeW(root) == DRIVE_REMOTE) return r; // у сетевых дисков корзины нет
+    SHQUERYRBINFO bin{};
+    bin.cbSize = sizeof bin;
+    if (SUCCEEDED(SHQueryRecycleBinW(root, &bin)) && bin.i64Size > 0) r.bin = std::uint64_t(bin.i64Size);
+    return r;
+}
 std::shared_ptr<DirectoryReader> disk_reader() { return make_windows_reader(); }
 std::shared_ptr<FileReader> file_reader() { return make_windows_file_reader(); }
 std::vector<std::u16string> system_folders() { return diskcity::system_folders(); }
