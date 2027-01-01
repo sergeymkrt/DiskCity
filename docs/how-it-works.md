@@ -5,6 +5,7 @@ Details that do not fit in the [README](../README.md): what exactly is counted, 
 - [Scanning](#scanning)
 - [Growth](#growth)
 - [Duplicates, old files and cache](#duplicates-old-files-and-cache)
+- [Highlighting and tips](#highlighting-and-tips)
 - [Deleting](#deleting)
 - [Updates](#updates)
 - [Files DiskCity keeps](#files-diskcity-keeps)
@@ -40,6 +41,14 @@ Details that do not fit in the [README](../README.md): what exactly is counted, 
 - Cleaning leaves busy files, links, cloud files and paths longer than 259 characters alone. In temporary folders it also leaves anything newer than a day. It stops if the Recycle Bin fills up.
 - Cache inside Windows, Program Files and ProgramData, installers, unfinished downloads and update leftovers are not cleaned this way.
 
+## Highlighting and tips
+
+- All matches glow, not only the ones that fit in the list. A folder found by name glows with everything inside it.
+- A building of grouped small files glows more strongly the more of its size matches.
+- The Old, Cache and Duplicates lists, and an opened type in Types, light up their files too. The last option next to "Building colors" (Цвет зданий), or the <kbd>C</kbd> key, turns this on and off.
+- The amounts in Tips (Советы) overlap: an old file may also be a duplicate. So they are not added up.
+- The Recycle Bin size is for the scanned drive and shows only on Windows. DiskCity opens the bin but never empties it.
+
 ## Deleting
 
 - Works only on Windows so far. The Linux version has no delete button.
@@ -64,9 +73,11 @@ Details that do not fit in the [README](../README.md): what exactly is counted, 
 | What | Windows | Linux |
 | --- | --- | --- |
 | Log | `%LOCALAPPDATA%\DiskCity\log.txt` | `~/.local/state/DiskCity/log.txt` |
-| Settings, with the "Do not scan" list | `%LOCALAPPDATA%\DiskCity\settings.txt` | `~/.local/state/DiskCity/settings.txt` |
+| Settings, the "Do not scan" list and the last 8 scanned places | `%LOCALAPPDATA%\DiskCity\settings.txt` | `~/.local/state/DiskCity/settings.txt` |
 | Scan snapshots | `%LOCALAPPDATA%\DiskCity\scans` | `~/.local/state/DiskCity/scans` |
 | Installer log | `%LOCALAPPDATA%\DiskCity\update\setup.log` | |
+
+A place leaves the recent list when you press the cross next to it on the start screen. The list is not sent anywhere.
 
 If you start the app from a terminal, log messages go there instead. Uninstalling removes the snapshots and settings.
 
